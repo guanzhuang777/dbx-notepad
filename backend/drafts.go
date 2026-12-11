@@ -62,7 +62,7 @@ func newDraftStore() (*draftStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &draftStore{dir: filepath.Join(base, "io.github.yuwengueen.dbx-code-editor", "drafts")}, nil
+	return &draftStore{dir: filepath.Join(base, "io.dbx.notepad--", "drafts")}, nil
 }
 
 func validDraftID(id string) bool {

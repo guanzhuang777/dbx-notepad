@@ -3,7 +3,7 @@ schema_version = 1
 [backend]
 language = "go"
 directory = "backend"
-binary = "dbx-plugin-dbx-code-editor"
+binary = "dbx-plugin-notepad--"
 
 [package]
 include = ["assets", "ui"]

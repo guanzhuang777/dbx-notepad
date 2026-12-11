@@ -1,5 +1,93 @@
 # 更新日志 / Changelog
 
+## v0.9.6 · 2026-12-11
+
+### 中文
+
+- 更新插件描述：拖拽或 Ctrl+V 打开文档，支持语法高亮，界面美化。
+
+### English
+
+- Updated the plugin description: open documents by drag & drop or Ctrl+V, with syntax highlighting and a polished UI.
+
+## v0.9.5 · 2026-12-11
+
+### 中文
+
+- 修复欢迎页内容偏左上显示的问题，现改为在编辑区水平、垂直居中。
+- 放大「拖放文件到这里打开」提示，更醒目。
+- 支持用 ⌘V / Ctrl+V 打开文件：可直接粘贴在 Finder 中复制的文件，或粘贴文件路径文本。
+
+### English
+
+- Fixed the welcome page sitting in the top-left corner; it is now centered both horizontally and vertically.
+- Enlarged the "Drop files here to open" hint for better visibility.
+- Press ⌘V / Ctrl+V to open files: paste files copied in Finder, or paste a file path.
+
+## v0.9.4 · 2026-12-11
+
+### 中文
+
+- 更换欢迎页文案：原「每一次的打开，都是为了更好」改为「打开即写，专注每一行」，文件选择页标题同步更新。
+
+### English
+
+- Updated the welcome copy to "Open, write, focus." and refreshed the file-picker heading.
+
+## v0.9.3 · 2026-12-11
+
+### 中文
+
+- 安装或更新插件后不再自动弹出更新说明，界面打开即用；需要查看时仍可从命令面板手动打开。
+
+### English
+
+- Release notes no longer pop up automatically after installing or updating; open them manually from the command palette if needed.
+
+## v0.9.2 · 2026-12-11
+
+### 中文
+
+- 移除「源代码管理」入口：左侧活动栏不再显示 Git 图标，状态栏不再显示 Git 状态按钮，侧栏不再挂载源代码管理面板。
+- 移除「AI 编程」侧栏与活动栏入口，界面更专注于文本编辑。
+- 标签页仍保留文件修改状态标记，保存后自动刷新文件树。
+
+### English
+
+- Removed Source Control: the Git icon is gone from the activity bar, the Git status chip is gone from the status bar, and the Source Control panel is no longer mounted.
+- Removed the AI coding sidebar and its activity-bar entry to keep the UI focused on editing.
+- Tab-level modified markers and tree refresh on save are preserved.
+
+## v0.9.1 · 2026-12-11
+
+### 中文
+
+- 修复查找 / 替换悬浮窗完全不弹出的问题：插件 UI 运行在沙箱 iframe 中，localStorage 被禁用会抛异常，现改为内存 + 宿主存储，读取失败不再中断窗口创建。
+- 窗口透明度滑块真正生效：窗口背景改用 CSS 变量驱动，拖动滑块可实时看到半透明变化。
+- 查找高亮异常不再影响查找窗口，快捷键（⌘F / ⌘H）与菜单、工具栏按钮行为保持一致。
+
+### English
+
+- Fixed the Find / Replace window never appearing: the plugin UI runs in a sandboxed iframe where localStorage throws, so settings now fall back to memory plus host storage instead of aborting window creation.
+- The opacity slider now actually works — the window background is driven by a CSS variable updated live while dragging.
+- Highlight failures no longer break the Find window; ⌘F / ⌘H shortcuts behave the same as the menu and toolbar button.
+
+## v0.9.0 · 2026-12-11
+
+### 中文
+
+- 查找 / 替换重写为独立悬浮窗（UE / Word 风格），整窗可拖动，位置自动记忆。
+- 「全部」按钮列出所有匹配位置（行号、列号与上下文片段），点击即可跳转高亮。
+- 支持区分大小写、全词匹配、正则表达式三种查找模式。
+- 新增「另存为」：File 菜单和命令面板均可调用，快捷键 ⌘⇧S / Ctrl+Shift+S。
+
+### English
+
+- Find / Replace rewritten as a custom floating window (UE / Word style), draggable with remembered position.
+- The 'All' button lists every match with line, column and context snippet; click a row to jump and highlight.
+- Supports Match case, Whole word and Regex modes.
+- Added 'Save As' from the File menu and command palette, shortcut ⌘⇧S / Ctrl+Shift+S.
+
 ## v0.1.33 · 2026-09-29
 
 ### 中文

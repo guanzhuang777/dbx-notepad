@@ -34,7 +34,7 @@ export function createGitPanel(options: Options) {
  const text = (zh: string, en: string) => options.zh() ? zh : en;
  const button = document.createElement("button");
  button.type = "button"; button.className = "status-language git-status";
- document.querySelector(".status-left")!.prepend(button);
+ // 已移除「源代码管理」功能：状态栏不再显示 Git 入口
  const explorer = document.getElementById("explorer")!;
  const switcher = document.createElement("nav");
  switcher.className = "activity-bar";
@@ -44,11 +44,11 @@ export function createGitPanel(options: Options) {
  filesButton.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l4 4v13H8zM16 3v5h4M5 7H3v15h13"/></svg>`;
  gitButton.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 8v8M18 9v2a5 5 0 0 1-5 5H6"/></svg>`;
  const countBadge = document.createElement("span"); countBadge.className = "activity-count"; countBadge.setAttribute("aria-hidden", "true"); gitButton.append(countBadge);
- switcher.append(filesButton, gitButton); document.getElementById("workspace-layout")!.prepend(switcher);
+ switcher.append(filesButton); document.getElementById("workspace-layout")!.prepend(switcher);
  const panel = document.createElement("section");
  panel.className = "git-sidebar"; panel.hidden = true;
  panel.innerHTML = `<header class="panel-heading"><strong class="git-title panel-label"></strong><div class="panel-actions"><button type="button" class="git-refresh icon-button"></button><button type="button" class="git-actions icon-button" aria-haspopup="menu" aria-expanded="false"></button></div><div class="git-menu menu-popover" role="menu" hidden></div></header><button type="button" class="git-branch"></button><div class="git-tools"></div><section class="git-details" hidden></section><div class="git-commit-area"><textarea class="git-message" rows="3" maxlength="4000"></textarea><div class="git-commit-actions"><button type="button" class="git-commit primary-button"></button></div><div class="git-commit-guidance"><span></span><button type="button" class="git-stage-before-commit ghost-button"></button></div><p class="git-action-message" role="status"></p></div><p class="git-hint"></p><nav class="git-files"></nav>`;
- explorer.append(panel);
+ // 已移除「源代码管理」面板：不再挂载到侧栏（仅保留读取 Git 状态用于标签页标记）
  const node = <T extends HTMLElement>(selector: string) => panel.querySelector<T>(selector)!;
  const messageInput = node<HTMLTextAreaElement>(".git-message");
  messageInput.oninput = () => { const id = options.workspace()?.workspaceId; if (id) commitDrafts.set(id, messageInput.value); updateCommit(); };

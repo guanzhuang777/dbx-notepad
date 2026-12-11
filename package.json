@@ -1,6 +1,6 @@
 {
-  "name": "dbx-code-editor",
-  "version": "0.1.33",
+  "name": "notepad--",
+  "version": "0.9.6",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",

@@ -1,12 +1,19 @@
 <!doctype html>
-<html lang="en" data-appearance="dark">
+<html lang="en" data-appearance="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#171c24" />
-    <title>Code Editor</title>
+    <meta name="theme-color" content="#f0f0f0" />
+    <title>Notepad--</title>
   </head>
   <body>
+    <div class="drop-overlay" id="drop-overlay" hidden>
+      <div class="drop-overlay-inner">
+        <div class="drop-icon" aria-hidden="true">📄</div>
+        <h2 data-i18n="dropFilesHere">Drop files to open</h2>
+        <p data-i18n="dropFilesHint">Text files will be opened in new tabs with syntax highlighting</p>
+      </div>
+    </div>
     <div class="app-shell" id="app-shell">
       <header class="topbar">
         <button class="project-identity" id="workspace-switcher" type="button" title="Open folder">
@@ -45,7 +52,6 @@
         <button class="menu-trigger" type="button" data-menu="edit" data-i18n="menuEdit">Edit</button>
         <button class="menu-trigger" type="button" data-menu="view" data-i18n="menuView">View</button>
         <button class="menu-trigger" type="button" data-menu="go" data-i18n="menuGo">Go</button>
-        <button class="menu-trigger" type="button" data-menu="help" data-i18n="menuHelp">Help</button>
         <div class="menu-popover" id="menu-popover" role="menu" hidden></div>
       </nav>
       <main class="workspace-layout" id="workspace-layout">
@@ -105,6 +111,7 @@
           </section>
         </aside>
         <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize project panel" tabindex="0"></div>
+        <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
         <section class="editor-pane" id="editor-pane" aria-label="Editor">
           <div class="tabs-row">
             <div class="tabs" id="tabs" role="tablist"></div>
@@ -136,10 +143,12 @@
           </div>
           <div class="welcome" id="welcome">
             <div class="welcome-content">
-              <h1 id="welcome-title">Every file, a little better.</h1>
+              <div class="welcome-drop-hint" data-i18n="dropFilesHere">Drop files here to open</div>
+              <h1 id="welcome-title">Open, write, focus.</h1>
               <div class="welcome-actions">
                 <button class="welcome-action" id="welcome-new" type="button"><span data-i18n="newTemporaryFile">New temporary file</span><kbd class="mod-shortcut">⌘ ⌥ N</kbd></button>
                 <button class="welcome-action" id="welcome-open-file" type="button"><span data-i18n="openFile">Open file</span><kbd class="mod-shortcut">⌘ O</kbd></button>
+                <button class="welcome-action" id="welcome-open-folder" type="button"><span data-i18n="openFolder">Open folder</span></button>
                 <button class="welcome-action" id="welcome-commands" type="button"><span data-i18n="commandPalette">Command palette</span><kbd class="mod-shortcut">⌘ ⇧ P</kbd></button>
               </div>
             </div>
@@ -226,6 +235,7 @@
         </div>
       </div>
     </div>
+    <div class="context-menu" id="context-menu" role="menu" hidden></div>
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>
