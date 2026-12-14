@@ -104,6 +104,8 @@ func (p *plugin) Handle(_ dbxpluginsdk.RequestContext, method string, params jso
 		return p.pickOnce(pickFolder)
 	case "workspace/pickFile":
 		return p.pickOnce(pickFile)
+	case "folder/default":
+		return defaultSaveFolder()
 	case "workspace/openFile":
 		var request workspaceRequest
 		if err := json.Unmarshal(params, &request); err != nil {
@@ -265,6 +267,20 @@ func pickFolder() (any, *dbxpluginsdk.PluginError) {
 
 func pickFile() (any, *dbxpluginsdk.PluginError) {
 	return nativePicker("file")
+}
+
+/* 拖拽 / 粘贴打开的文件没有磁盘路径，未打开项目时提供一个固定目录，
+   让 ⌘S 可以静默保存而不弹任何对话框。 */
+func defaultSaveFolder() (any, *dbxpluginsdk.PluginError) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, internalError(err)
+	}
+	dir := filepath.Join(home, "Documents", "Notepad--")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, internalError(err)
+	}
+	return map[string]string{"path": filepath.ToSlash(dir)}, nil
 }
 
 func pickerCommand(platform, kind string) (string, []string, error) {

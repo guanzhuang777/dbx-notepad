@@ -2123,19 +2123,14 @@ async function submitFolder() {
 }
 
 function saveUntitled(tab: EditorTab) {
-  if (tab.fromDrop && workspace && !workspace.singleFile) {
-    void saveDroppedIntoWorkspace(tab);
-    return;
-  }
   savingUntitled = tab;
-  if (tab.fromDrop && (!workspace || workspace.singleFile) && recentFolders.length > 0) {
-    // 没打开项目时直接复用上一次使用的文件夹，全程不弹窗
-    void saveDropWithRecentFolder(tab).then((handled) => {
-      if (!handled && savingUntitled === tab) {
-        pendingUntitledSave = true;
-        void chooseFolder();
-      }
-    });
+  if (tab.fromDrop) {
+    if (workspace && !workspace.singleFile) {
+      void saveDroppedIntoWorkspace(tab);
+      return;
+    }
+    // 没有打开项目（或只打开了单个文件）：静默存进最近文件夹 / 默认目录
+    void saveDropToDefaultFolder(tab);
     return;
   }
   if (!workspace || workspace.singleFile) {
@@ -2146,19 +2141,31 @@ function saveUntitled(tab: EditorTab) {
   showCreateModal("file", "saveAs", tab);
 }
 
-/* 没有打开项目时，把拖拽 / 粘贴来的文件静默存进上一次使用的文件夹。
-   返回 false 表示无法处理（没有历史文件夹），调用方回退到选文件夹流程。 */
-async function saveDropWithRecentFolder(tab: EditorTab): Promise<boolean> {
-  const folder = recentFolders[0];
-  if (!folder) return false;
+/* 拖拽 / 粘贴打开的文件拿不到原始磁盘路径，未打开项目时按「最近文件夹 → 默认目录」
+   的顺序静默建项目并保存，全程不弹对话框；两者都不可用才退回手动选择。 */
+async function saveDropToDefaultFolder(tab: EditorTab) {
+  const candidates: string[] = [];
+  if (recentFolders[0]) candidates.push(recentFolders[0]);
   try {
-    const opened = await openWorkspace(folder);
-    if (!opened) return true;
+    const result = await invoke<{ path?: string }>("folder/default", {});
+    if (result?.path) candidates.push(result.path);
   } catch {
-    return false;
+    // 默认目录不可用时仍继续尝试最近文件夹
   }
-  if (tabs.includes(tab) && tab.untitled && tab.fromDrop) await saveDroppedIntoWorkspace(tab);
-  return true;
+  for (const folder of candidates) {
+    try {
+      const opened = await openWorkspace(folder);
+      if (!opened) { savingUntitled = null; return; }
+      if (tabs.includes(tab) && tab.untitled && tab.fromDrop) await saveDroppedIntoWorkspace(tab);
+      return;
+    } catch {
+      // 该目录不可用，换下一个候选
+    }
+  }
+  if (savingUntitled === tab) {
+    pendingUntitledSave = true;
+    void chooseFolder();
+  }
 }
 
 /* 拖拽 / 粘贴打开的桌面文件通常以草稿形式存在，看不到磁盘上的原路径。
@@ -2201,7 +2208,7 @@ async function saveDroppedIntoWorkspace(tab: EditorTab) {
     await refreshTree();
     await revealFile(result.entry.path);
     void deleteDraft(oldPath.slice("untitled:".length)).catch(() => {});
-    showNotice(`${t("saved")}: ${result.entry.name}`);
+    showNotice(`${t("saved")}: ${result.entry.name} · ${currentWorkspace.path}`);
   } catch (error) {
     showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`);
   } finally {
