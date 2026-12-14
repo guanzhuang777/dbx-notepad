@@ -100,6 +100,7 @@ interface EditorTab {
   scrollTop: number;
   state?: EditorState;
   untitled?: boolean;
+  fromDrop?: boolean;
   languageId: LanguageId;
   languageAuto: boolean;
   preview?: boolean;
@@ -2106,6 +2107,10 @@ async function submitFolder() {
 }
 
 function saveUntitled(tab: EditorTab) {
+  if (tab.fromDrop && workspace && !workspace.singleFile) {
+    void saveDroppedIntoWorkspace(tab);
+    return;
+  }
   savingUntitled = tab;
   if (!workspace || workspace.singleFile) {
     pendingUntitledSave = true;
@@ -2113,6 +2118,54 @@ function saveUntitled(tab: EditorTab) {
     return;
   }
   showCreateModal("file", "saveAs", tab);
+}
+
+/* 拖拽 / 粘贴打开的桌面文件通常以草稿形式存在，看不到磁盘上的原路径。
+   在已打开项目的前提下，⌘S 直接把内容写进项目根目录，不再弹另存为。 */
+function uniqueRootName(name: string): string {
+  const taken = new Set(tree.filter((entry) => entry.kind === "file").map((entry) => entry.name));
+  if (!taken.has(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  for (let index = 2; index < 1000; index += 1) {
+    const candidate = `${base} (${index})${extension}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}${extension}`;
+}
+
+async function saveDroppedIntoWorkspace(tab: EditorTab) {
+  const currentWorkspace = workspace;
+  if (!currentWorkspace || currentWorkspace.singleFile) return;
+  savingUntitled = tab;
+  try {
+    const result = await invoke<{ entry: Entry; revision: string; content?: string }>("workspace/create", {
+      workspaceId: currentWorkspace.workspaceId, path: uniqueRootName(tab.name), kind: "file", content: tab.content
+    });
+    if (workspace !== currentWorkspace || !tabs.includes(tab)) return;
+    const oldPath = tab.path;
+    tab.path = result.entry.path;
+    tab.name = result.entry.name;
+    tab.revision = result.revision;
+    tab.savedContent = result.content ?? tab.content;
+    tab.dirty = false;
+    tab.untitled = false;
+    tab.fromDrop = false;
+    if (tab.languageAuto) tab.languageId = detectLanguage(tab.name, tab.content);
+    recentTabs = recentTabs.map((item) => item === oldPath ? tab.path : item);
+    if (activePath === oldPath) activePath = tab.path;
+    renderTabs();
+    renderEditor(true);
+    await refreshTree();
+    await revealFile(result.entry.path);
+    void deleteDraft(oldPath.slice("untitled:".length)).catch(() => {});
+    showNotice(`${t("saved")}: ${result.entry.name}`);
+  } catch (error) {
+    showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`);
+  } finally {
+    if (savingUntitled === tab) savingUntitled = null;
+  }
 }
 
 /** 另存为：将当前标签的内容写入新路径，保留原文件不动 */
@@ -4157,7 +4210,7 @@ async function handleTransferDrops(files: TransferFile[]) {
         showNotice(`${t("dropOpenFailed")}: ${name} — ${t("dropBinary")}`);
         continue;
       }
-      openTextAsTab(name, text);
+      openTextAsTab(name, text, true);
     } catch (error) {
       const message = String(error instanceof Error ? error.message : error);
       if (message === "too-large") showNotice(t("dropTooLarge").replace("{size}", formatBytes(file.size ?? 0)));
@@ -4166,11 +4219,11 @@ async function handleTransferDrops(files: TransferFile[]) {
   }
 }
 
-function openTextAsTab(name: string, content: string) {
+function openTextAsTab(name: string, content: string, fromDrop = false) {
   const languageId = detectLanguage(name, content);
   const tab: EditorTab = {
     name, path: `untitled:${newDraftId()}`, content, savedContent: "", revision: "",
-    dirty: false, selection: 0, scrollTop: 0, untitled: true, languageId,
+    dirty: false, selection: 0, scrollTop: 0, untitled: true, fromDrop, languageId,
     languageAuto: languageId === "plain", draftPersisted: false, draftError: false
   };
   tabs.push(tab);
@@ -4201,7 +4254,7 @@ async function openDroppedFile(file: File) {
       showNotice(`${t("dropOpenFailed")}: ${file.name} — ${t("dropBinary")}`);
       return;
     }
-    openTextAsTab(file.name, text);
+    openTextAsTab(file.name, text, true);
   } catch (error) {
     showNotice(`${t("dropOpenFailed")}: ${file.name} — ${String(error instanceof Error ? error.message : error)}`);
   }

@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## v0.10.4 · 2026-12-14
+
+### 中文
+
+- 拖拽或 ⌘V 粘贴打开的文件，在已打开项目时按 ⌘S 会直接写入项目根目录（同名文件自动追加序号），不再每次弹出另存为窗口。
+- 保存成功后标签页会绑定到真实文件路径，之后 ⌘S 均为直接覆盖保存；⌘⇧S 仍可另存到其他位置。
+
+### English
+
+- Dropped or pasted files now save directly into the project root on ⌘S (auto-numbered when the name exists) instead of opening Save As every time.
+- After the first save the tab is bound to the real path, so later ⌘S overwrites in place; ⌘⇧S still allows saving elsewhere.
+
 ## v0.10.3 · 2026-12-14
 
 ### 中文

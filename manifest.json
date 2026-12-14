@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "id": "io.dbx.notepad",
   "name": "Notepad--",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "publisher": "guanzhuang777",
   "description": "Notepad--: open documents by drag & drop or Ctrl+V, with syntax highlighting and a polished UI. A fork of yuwenGueen/dbx-code-editor.",
   "icon": "assets/plugin.svg",

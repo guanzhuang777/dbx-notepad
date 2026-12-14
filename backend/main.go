@@ -642,7 +642,7 @@ func internalError(err error) *dbxpluginsdk.PluginError {
 }
 
 func main() {
-	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.3", Capabilities: []string{}}
+	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.4", Capabilities: []string{}}
 	store, err := newDraftStore()
 	if err != nil {
 		log.Fatal(err)
