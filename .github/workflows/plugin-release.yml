@@ -3,15 +3,31 @@ name: Release DBX plugin
 on:
   release:
     types: [published]
+  push:
+    tags: ['v*']
 
 permissions:
   contents: write
 
 jobs:
+  prepare:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure release exists for tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Notepad-- $TAG" --notes "Release $TAG"
+
   release:
+    needs: prepare
+    if: always() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
     uses: t8y2/dbx/.github/workflows/plugin-release-reusable.yml@8897e12714879e07f684a20d1533763586f48329
     with:
-      release-tag: ${{ github.event.release.tag_name }}
+      release-tag: ${{ github.event.release.tag_name || github.ref_name }}
       package-command: npm ci && npm run check && (cd backend && go test ./...) && npm run plugin:package
       package-path: dist/*.dbxp
       metadata-path: dist/*.artifact.json

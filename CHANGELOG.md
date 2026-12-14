@@ -1,6 +1,6 @@
 # 更新日志 / Changelog
 
-## v0.10.0 · 2026-12-14
+## v0.10.1 · 2026-12-14
 
 ### 中文
 
@@ -8,6 +8,7 @@
 - Go 模块路径改为 github.com/guanzhuang777/dbx-notepad，产物可在版本 tag 上干净重建。
 - 文档补充 fork 归属与原生 Sidecar 子进程说明（Git 只读命令、系统文件对话框、开发模式命令）。
 - 移除仓库中误提交的旧构建产物，草稿目录迁移到 io.dbx.notepad。
+- 发布工作流支持推送版本 tag 时自动创建 Release，并在五个平台构建、上传未签名包与 release-candidates.json。
 
 ### English
 
@@ -15,6 +16,7 @@
 - Go module path is now github.com/guanzhuang777/dbx-notepad so packages can be rebuilt cleanly from the version tag.
 - Docs now state the fork attribution and the sidecar subprocesses (read-only git commands, system file dialogs, dev-mode commands).
 - Removed a stale build artifact from the repository; drafts now live under io.dbx.notepad.
+- The release workflow can now create the release from a pushed version tag and build/upload unsigned packages plus release-candidates.json on five platforms.
 
 ## v0.9.6 · 2026-12-11
 
