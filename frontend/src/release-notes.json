@@ -1,7 +1,7 @@
 {
   "releases": [
     {
-      "version": "0.10.1",
+      "version": "0.10.2",
       "date": "2026-12-14",
       "zh": [
         "插件标识调整为 io.dbx.notepad，发布者调整为 guanzhuang777，与 GitHub 账号一致。",
