@@ -1,5 +1,5 @@
 import { basicSetup } from "codemirror";
-import { Compartment, EditorState, EditorSelection, type SelectionRange } from "@codemirror/state";
+import { Compartment, EditorState, EditorSelection, type Range, type SelectionRange } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, keymap, rectangularSelection, crosshairCursor, type KeyBinding } from "@codemirror/view";
 import {
   addCursorAbove, addCursorBelow, copyLineDown, copyLineUp, cursorMatchingBracket,
@@ -13,7 +13,8 @@ import {
 } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { gotoLine, openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
-import { tags } from "@lezer/highlight";
+import { highlightTree, tags } from "@lezer/highlight";
+import { jsonLanguage } from "@codemirror/lang-json";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { languageBadge } from "./language-icons";
@@ -634,10 +635,66 @@ const highlight = HighlightStyle.define([
   { tag: tags.invalid, color: "var(--syntax-invalid)", textDecoration: "underline wavy" }
 ]);
 
+const JSON_SNIPPET_LIMIT = 300000;
+const JSON_SNIPPET_MAX_BLOCKS = 40;
+
+/* 纯文本文件里经常夹着 JSON 片段（日志、Markdown、临时草稿）。
+   这里为能整体解析的 {…} / […] 块补充语法着色，避免美化后看起来仍然没有高亮。 */
+function jsonSnippetDecorations(state: EditorState): DecorationSet {
+  if (state.doc.length > JSON_SNIPPET_LIMIT) return Decoration.none;
+  const text = state.doc.toString();
+  const ranges: Range<Decoration>[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  let blocks = 0;
+  const highlightBlock = (source: string, offset: number) => {
+    try {
+      JSON.parse(source);
+    } catch {
+      return;
+    }
+    blocks += 1;
+    const tree = jsonLanguage.parser.parse(source);
+    highlightTree(tree, highlight, (from, to, classes) => {
+      if (!classes) return;
+      ranges.push(Decoration.mark({ class: classes }).range(offset + from, offset + to));
+    });
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      if (depth === 0) {
+        if (blocks >= JSON_SNIPPET_MAX_BLOCKS) break;
+        start = i;
+      }
+      depth += 1;
+    } else if (ch === "}" || ch === "]") {
+      if (depth === 0) continue;
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        highlightBlock(text.slice(start, i + 1), start);
+        start = -1;
+      }
+    }
+  }
+  return ranges.length ? Decoration.set(ranges, true) : Decoration.none;
+}
+
 function t(key: keyof typeof strings.en): string {
   return strings[locale][key];
 }
-
 function interpolate(template: string, name: string): string {
   return template.replace("{name}", name);
 }
@@ -1543,6 +1600,7 @@ function renderEditor(resetState = false) {
         keymap.of([indentWithTab]),
         languageCompartment.of(languageExtension(tab.languageId)),
         syntaxHighlighting(highlight),
+        EditorView.decorations.compute(["doc"], (state) => (tab.languageId === "plain" ? jsonSnippetDecorations(state) : Decoration.none)),
         themeCompartment.of(editorTheme(themePreference === "dark")),
         phraseCompartment.of(EditorState.phrases.of(editorPhrases())),
         columnCompartment.of(rectangleExtension()),
