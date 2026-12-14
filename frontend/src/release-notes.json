@@ -1,6 +1,20 @@
 {
   "releases": [
     {
+      "version": "0.10.3",
+      "date": "2026-12-14",
+      "zh": [
+        "右键菜单的「美化 JSON / 压缩 JSON」支持只处理选中片段：选中一段 JSON 后即可单独美化或压缩，其他内容保持不变。",
+        "在非 JSON 文件（如 Markdown、日志、纯文本）中选中合法 JSON 片段后，同样可以美化或压缩。",
+        "「格式化/美化文档」对 JSON 文件也改为按选中范围处理，未选中时仍美化整篇。"
+      ],
+      "en": [
+        "Beautify / Minify JSON in the context menu can now format just the selected snippet while leaving the rest untouched.",
+        "Selecting a valid JSON fragment inside a non-JSON file (Markdown, logs, plain text) works too.",
+        "Format / beautify document also respects the selection for JSON files, and still formats the whole document when nothing is selected."
+      ]
+    },
+    {
       "version": "0.10.2",
       "date": "2026-12-14",
       "zh": [

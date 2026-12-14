@@ -2209,6 +2209,7 @@ const contextStrings = {
     selectOccurrences: "选中所有相同内容",
     comment: "注释/取消注释", blockComment: "块注释",
     formatDoc: "格式化/美化文档", formatJson: "美化 JSON", minifyJson: "压缩 JSON",
+    formatJsonSelection: "美化选中的 JSON", minifyJsonSelection: "压缩选中的 JSON",
     trimTrailing: "去除行尾空格", tabsToSpaces: "制表符转空格", spacesToTabs: "空格转制表符",
     upper: "转为大写", lower: "转为小写",
     copyLine: "复制当前行", deleteLine: "删除当前行", moveLineUp: "上移当前行", moveLineDown: "下移当前行",
@@ -2224,6 +2225,7 @@ const contextStrings = {
     selectOccurrences: "Select all occurrences",
     comment: "Toggle comment", blockComment: "Block comment",
     formatDoc: "Format / beautify document", formatJson: "Beautify JSON", minifyJson: "Minify JSON",
+    formatJsonSelection: "Beautify selected JSON", minifyJsonSelection: "Minify selected JSON",
     trimTrailing: "Trim trailing whitespace", tabsToSpaces: "Tabs to spaces", spacesToTabs: "Spaces to tabs",
     upper: "Convert to uppercase", lower: "Convert to lowercase",
     copyLine: "Duplicate line", deleteLine: "Delete line", moveLineUp: "Move line up", moveLineDown: "Move line down",
@@ -2281,23 +2283,31 @@ function replaceWholeDocument(text: string) {
 function formatDocument() {
   const tab = activeTab();
   if (!tab || !editor || tab.gitDiff) return;
-  const text = tab.content;
-  if (tab.languageId === "JSON") {
-    try {
-      replaceWholeDocument(JSON.stringify(JSON.parse(text), null, 2) + "\n");
-    } catch {
-      showNotice(cs("jsonFailed"));
-    }
+  if (isJsonDocument(tab)) {
+    formatJsonDocument(true);
     return;
   }
-  replaceWholeDocument(cleanupText(text));
+  replaceWholeDocument(cleanupText(tab.content));
 }
 
-function minifyJson() {
+function isJsonDocument(tab: EditorTab): boolean {
+  return tab.languageId === "JSON" || /\.jsonc?$/i.test(tab.name);
+}
+
+function formatJsonDocument(pretty: boolean) {
   const tab = activeTab();
   if (!tab || !editor || tab.gitDiff) return;
+  const selection = editor.state.selection.main;
+  const from = selection.empty ? 0 : selection.from;
+  const to = selection.empty ? editor.state.doc.length : selection.to;
+  const source = editor.state.sliceDoc(from, to);
   try {
-    replaceWholeDocument(JSON.stringify(JSON.parse(tab.content)));
+    const parsed = JSON.parse(source);
+    const result = pretty ? JSON.stringify(parsed, null, 2) + (selection.empty ? "\n" : "") : JSON.stringify(parsed);
+    editor.dispatch({
+      changes: { from, to, insert: result },
+      selection: selection.empty ? { anchor: Math.min(from, result.length) } : { anchor: from, head: from + result.length }
+    });
   } catch {
     showNotice(cs("jsonFailed"));
   }
@@ -2384,8 +2394,8 @@ function buildContextMenuItems(): ContextMenuItem[] {
     { label: cs("blockComment"), shortcut: notepadShortcut("⇧⌥A", "Shift+Alt+A"), disabled: !editable, action: () => { if (editor) toggleBlockComment(editor); } },
     separator,
     { label: cs("formatDoc"), disabled: !editable, action: formatDocument },
-    { label: cs("formatJson"), disabled: !editable || tab?.languageId !== "JSON", action: formatDocument },
-    { label: cs("minifyJson"), disabled: !editable || tab?.languageId !== "JSON", action: minifyJson },
+    { label: hasSelection ? cs("formatJsonSelection") : cs("formatJson"), disabled: !editable || (!hasSelection && !(tab && isJsonDocument(tab))), action: () => formatJsonDocument(true) },
+    { label: hasSelection ? cs("minifyJsonSelection") : cs("minifyJson"), disabled: !editable || (!hasSelection && !(tab && isJsonDocument(tab))), action: () => formatJsonDocument(false) },
     { label: cs("trimTrailing"), disabled: !editable, action: trimTrailingWhitespace },
     { label: cs("tabsToSpaces"), disabled: !editable, action: () => convertIndentation("spaces") },
     { label: cs("spacesToTabs"), disabled: !editable, action: () => convertIndentation("tabs") },
