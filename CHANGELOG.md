@@ -6,11 +6,15 @@
 
 - 拖拽或 ⌘V 粘贴打开的文件，在已打开项目时按 ⌘S 会直接写入项目根目录（同名文件自动追加序号），不再每次弹出另存为窗口。
 - 保存成功后标签页会绑定到真实文件路径，之后 ⌘S 均为直接覆盖保存；⌘⇧S 仍可另存到其他位置。
+- 只有 ⌘N 新建的临时文件按 ⌘S 才会弹出另存为；从文件树、最近文件、打开文件、拖拽或粘贴打开的文档一律直接保存。
+- 拖拽/粘贴文件的重启恢复也保留「直接保存」标记，恢复后不会再退回另存为窗口。
 
 ### English
 
 - Dropped or pasted files now save directly into the project root on ⌘S (auto-numbered when the name exists) instead of opening Save As every time.
 - After the first save the tab is bound to the real path, so later ⌘S overwrites in place; ⌘⇧S still allows saving elsewhere.
+- Only brand-new ⌘N temporary files open Save As on ⌘S; files opened from the tree, recent files, Open File, drag-and-drop or paste always save in place.
+- The direct-save flag survives a restart for dropped and pasted files, so restored tabs no longer fall back to Save As.
 
 ## v0.10.3 · 2026-12-14
 

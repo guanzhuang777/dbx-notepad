@@ -118,6 +118,8 @@ interface DraftRecord {
   selection: number;
   scrollTop: number;
   updatedAt: number;
+  /* 拖拽 / 粘贴打开的桌面文件：重启恢复后仍应直接保存，而不是弹另存为 */
+  fromDrop?: boolean;
 }
 
 interface WordImportInfo { assetFolder: string; imageCount: number }
@@ -1101,7 +1103,8 @@ function draftSnapshot(tab: EditorTab): DraftRecord {
   return {
     wordImport: tab.wordImport,
     id: draftId(tab), name: tab.name, content: tab.content, languageId: tab.languageId,
-    languageAuto: tab.languageAuto, selection: tab.selection, scrollTop: tab.scrollTop, updatedAt: Date.now()
+    languageAuto: tab.languageAuto, selection: tab.selection, scrollTop: tab.scrollTop, updatedAt: Date.now(),
+    fromDrop: tab.fromDrop
   };
 }
 
@@ -1215,7 +1218,8 @@ async function restoreDrafts() {
     const tab: EditorTab = {
       name: draft.name, path: `untitled:${draft.id}`, content: draft.content, savedContent: "", revision: "",
       dirty: draft.content.length > 0, selection: Math.max(0, Math.min(draft.selection || 0, draft.content.length)),
-      scrollTop: Math.max(0, draft.scrollTop || 0), untitled: true, languageId: normalizeLanguageId(draft.languageId),
+      scrollTop: Math.max(0, draft.scrollTop || 0), untitled: true, fromDrop: Boolean(draft.fromDrop),
+      languageId: normalizeLanguageId(draft.languageId),
       languageAuto: Boolean(draft.languageAuto), draftPersisted: true, draftError: false,
       wordImport: draft.wordImport, preview: Boolean(draft.wordImport)
     };
@@ -1995,6 +1999,18 @@ function showFolderModal() {
   element<HTMLInputElement>("folder-input").focus();
 }
 
+/* 选好文件夹后继续之前的 ⌘S：拖拽 / 粘贴打开的文件直接写进该文件夹，
+   只有 ⌘N 新建的临时文件才弹另存为。 */
+function continuePendingSave() {
+  const pending = savingUntitled;
+  if (!pending) return;
+  if (pending.untitled && pending.fromDrop && workspace && !workspace.singleFile) {
+    void saveDroppedIntoWorkspace(pending);
+    return;
+  }
+  showCreateModal("file", "saveAs", pending);
+}
+
 async function chooseFolder() {
   if (!bridge) { showFolderModal(); return; }
   if (nativePickerOpen) return;
@@ -2020,7 +2036,7 @@ async function chooseFolder() {
     if (opened) {
       const continueSave = pendingUntitledSave;
       hideFolderModal();
-      if (continueSave && savingUntitled) showCreateModal("file", "saveAs", savingUntitled);
+      if (continueSave) continuePendingSave();
     } else if (element("folder-modal").hidden) {
       pendingUntitledSave = false;
       savingUntitled = null;
@@ -2096,7 +2112,7 @@ async function submitFolder() {
     if (opened) {
       const continueSave = pendingUntitledSave;
       hideFolderModal();
-      if (continueSave && savingUntitled) showCreateModal("file", "saveAs", savingUntitled);
+      if (continueSave) continuePendingSave();
     }
   } catch (caught) {
     error.textContent = `${t("openFailed")}: ${caught instanceof Error ? caught.message : caught}`;
@@ -2123,7 +2139,7 @@ function saveUntitled(tab: EditorTab) {
 /* 拖拽 / 粘贴打开的桌面文件通常以草稿形式存在，看不到磁盘上的原路径。
    在已打开项目的前提下，⌘S 直接把内容写进项目根目录，不再弹另存为。 */
 function uniqueRootName(name: string): string {
-  const taken = new Set(tree.filter((entry) => entry.kind === "file").map((entry) => entry.name));
+  const taken = new Set(tree.map((entry) => entry.name));
   if (!taken.has(name)) return name;
   const dot = name.lastIndexOf(".");
   const base = dot > 0 ? name.slice(0, dot) : name;
@@ -2198,7 +2214,7 @@ function showCreateModal(kind: "file" | "directory", mode: "new" | "saveAs" = "n
   const parent = mode === "new" && activeTab() && !activeTab()?.untitled && !activeTab()?.gitDiff
     ? activeTab()!.path.split("/").slice(0, -1).join("/") : "";
   const input = element<HTMLInputElement>("create-input");
-  input.value = tab?.wordImport ? tab.name : parent ? parent + "/" : "";
+  input.value = tab?.wordImport || tab?.fromDrop ? tab.name : parent ? parent + "/" : "";
   input.placeholder = kind === "directory" ? "src/components" : "src/example.ts";
   element("create-modal").hidden = false;
   input.focus();
@@ -2241,6 +2257,7 @@ async function submitCreate() {
       tab.dirty = tab.content !== tab.savedContent;
       tab.wordImport = undefined;
       tab.untitled = false;
+      tab.fromDrop = false;
       if (tab.languageAuto) tab.languageId = detectLanguage(tab.name, tab.content);
       recentTabs = recentTabs.map((item) => item === oldPath ? tab.path : item);
       if (activePath === oldPath) activePath = tab.path;

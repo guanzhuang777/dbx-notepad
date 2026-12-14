@@ -26,6 +26,8 @@ type draftRecord struct {
 	Selection    int             `json:"selection"`
 	ScrollTop    int             `json:"scrollTop"`
 	UpdatedAt    int64           `json:"updatedAt"`
+	// 拖拽 / 粘贴打开的桌面文件标记，恢复后仍然直接保存而不是另存为
+	FromDrop bool `json:"fromDrop,omitempty"`
 }
 
 type draftStore struct {
