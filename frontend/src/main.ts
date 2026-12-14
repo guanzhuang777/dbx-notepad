@@ -101,6 +101,8 @@ interface EditorTab {
   state?: EditorState;
   untitled?: boolean;
   fromDrop?: boolean;
+  /* 拖拽 / 粘贴打开的文件在磁盘上的原路径，已知时 ⌘S 直接覆盖原文件 */
+  sourcePath?: string;
   languageId: LanguageId;
   languageAuto: boolean;
   preview?: boolean;
@@ -120,6 +122,7 @@ interface DraftRecord {
   updatedAt: number;
   /* 拖拽 / 粘贴打开的桌面文件：重启恢复后仍应直接保存，而不是弹另存为 */
   fromDrop?: boolean;
+  sourcePath?: string;
 }
 
 interface WordImportInfo { assetFolder: string; imageCount: number }
@@ -1104,7 +1107,7 @@ function draftSnapshot(tab: EditorTab): DraftRecord {
     wordImport: tab.wordImport,
     id: draftId(tab), name: tab.name, content: tab.content, languageId: tab.languageId,
     languageAuto: tab.languageAuto, selection: tab.selection, scrollTop: tab.scrollTop, updatedAt: Date.now(),
-    fromDrop: tab.fromDrop
+    fromDrop: tab.fromDrop, sourcePath: tab.sourcePath
   };
 }
 
@@ -1219,6 +1222,7 @@ async function restoreDrafts() {
       name: draft.name, path: `untitled:${draft.id}`, content: draft.content, savedContent: "", revision: "",
       dirty: draft.content.length > 0, selection: Math.max(0, Math.min(draft.selection || 0, draft.content.length)),
       scrollTop: Math.max(0, draft.scrollTop || 0), untitled: true, fromDrop: Boolean(draft.fromDrop),
+      sourcePath: typeof draft.sourcePath === "string" && draft.sourcePath ? draft.sourcePath : undefined,
       languageId: normalizeLanguageId(draft.languageId),
       languageAuto: Boolean(draft.languageAuto), draftPersisted: true, draftError: false,
       wordImport: draft.wordImport, preview: Boolean(draft.wordImport)
@@ -1772,6 +1776,7 @@ async function saveActive() {
   const tab = activeTab();
   const currentWorkspace = workspace;
   if (!tab || tab.gitDiff || (!tab.dirty && !tab.untitled) || busy) return;
+  if (tab.sourcePath) { void saveToSourcePath(tab); return; }
   if (tab.untitled) { saveUntitled(tab); return; }
   if (!currentWorkspace) return;
   const snapshot = tab.content;
@@ -1794,10 +1799,35 @@ async function saveActive() {
   }
 }
 
+/* 已知拖入文件的原路径时，⌘S 直接覆盖原文件，不再产生副本 */
+async function saveToSourcePath(tab: EditorTab) {
+  const target = tab.sourcePath;
+  if (!target || busy) return;
+  const snapshot = tab.content;
+  busy = true;
+  updateStatus();
+  try {
+    const result = await invoke<{ revision: string }>("file/save", {
+      path: target, content: snapshot, expectedRevision: tab.revision
+    }, 120000);
+    tab.revision = result.revision;
+    tab.savedContent = snapshot;
+    tab.dirty = tab.content !== snapshot;
+    renderTabs();
+    hideNotice();
+    showNotice(`${t("saved")}: ${target}`);
+  } catch (error) {
+    showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`);
+  } finally {
+    busy = false;
+    updateStatus();
+  }
+}
+
 async function checkExternalChange() {
   const tab = activeTab();
   const currentWorkspace = workspace;
-  if (!tab || tab.untitled || tab.gitDiff || !currentWorkspace) return;
+  if (!tab || tab.untitled || tab.sourcePath || tab.gitDiff || !currentWorkspace) return;
   try {
     const result = await readDocument(currentWorkspace, tab.path, tab.encoding);
     if (workspace !== currentWorkspace || activeTab() !== tab || result.revision === tab.revision) return;
@@ -4246,7 +4276,24 @@ async function readTransferFile(file: TransferFile): Promise<{ text: string; bin
   }
 }
 
+/* 宿主拖放不给原路径；macOS 上拖拽源一般就是 Finder 选中项，按文件名反查回原路径 */
+async function dropSourcePaths(): Promise<string[]> {
+  try {
+    const result = await invoke<{ paths?: string[] }>("drop/sources", {});
+    return Array.isArray(result?.paths) ? result.paths.filter((item) => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function matchDropSource(name: string, sources: string[]): string {
+  if (!name) return "";
+  const expected = name.trim();
+  return sources.find((item) => item && !item.endsWith("/") && item.split("/").pop() === expected) ?? "";
+}
+
 async function handleTransferDrops(files: TransferFile[]) {
+  const sources = await dropSourcePaths();
   for (const file of files) {
     const name = file.name || "untitled";
     if ((file.size ?? 0) > MAX_DROP_BYTES) {
@@ -4259,7 +4306,7 @@ async function handleTransferDrops(files: TransferFile[]) {
         showNotice(`${t("dropOpenFailed")}: ${name} — ${t("dropBinary")}`);
         continue;
       }
-      openTextAsTab(name, text, true);
+      openTextAsTab(name, text, true, matchDropSource(name, sources));
     } catch (error) {
       const message = String(error instanceof Error ? error.message : error);
       if (message === "too-large") showNotice(t("dropTooLarge").replace("{size}", formatBytes(file.size ?? 0)));
@@ -4268,11 +4315,12 @@ async function handleTransferDrops(files: TransferFile[]) {
   }
 }
 
-function openTextAsTab(name: string, content: string, fromDrop = false) {
+function openTextAsTab(name: string, content: string, fromDrop = false, sourcePath = "") {
   const languageId = detectLanguage(name, content);
   const tab: EditorTab = {
-    name, path: `untitled:${newDraftId()}`, content, savedContent: "", revision: "",
-    dirty: false, selection: 0, scrollTop: 0, untitled: true, fromDrop, languageId,
+    name, path: `untitled:${newDraftId()}`, content, savedContent: content, revision: "",
+    dirty: false, selection: 0, scrollTop: 0, untitled: true, fromDrop,
+    sourcePath: sourcePath || undefined, languageId,
     languageAuto: languageId === "plain", draftPersisted: false, draftError: false
   };
   tabs.push(tab);

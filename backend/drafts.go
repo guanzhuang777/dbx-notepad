@@ -28,6 +28,8 @@ type draftRecord struct {
 	UpdatedAt    int64           `json:"updatedAt"`
 	// 拖拽 / 粘贴打开的桌面文件标记，恢复后仍然直接保存而不是另存为
 	FromDrop bool `json:"fromDrop,omitempty"`
+	// 拖入文件在磁盘上的原路径（能取到时 ⌘S 直接覆盖原文件）
+	SourcePath string `json:"sourcePath,omitempty"`
 }
 
 type draftStore struct {

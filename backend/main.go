@@ -106,6 +106,10 @@ func (p *plugin) Handle(_ dbxpluginsdk.RequestContext, method string, params jso
 		return p.pickOnce(pickFile)
 	case "folder/default":
 		return defaultSaveFolder()
+	case "drop/sources":
+		return droppedSourcePaths()
+	case "file/save":
+		return saveFileAt(params)
 	case "workspace/openFile":
 		var request workspaceRequest
 		if err := json.Unmarshal(params, &request); err != nil {
@@ -281,6 +285,73 @@ func defaultSaveFolder() (any, *dbxpluginsdk.PluginError) {
 		return nil, internalError(err)
 	}
 	return map[string]string{"path": filepath.ToSlash(dir)}, nil
+}
+
+/* DBX 拖放 API 只给只读句柄，不暴露原始路径。macOS 上拖拽源通常就是 Finder 的当前选中项，
+   这里用 AppleScript 取回选中项的 POSIX 路径，供前端按文件名匹配回拖入的文件。
+   取不到（未授权 / 非 Finder 拖拽 / 非 macOS）时返回空列表，前端自动降级。 */
+func droppedSourcePaths() (any, *dbxpluginsdk.PluginError) {
+	empty := map[string]any{"paths": []string{}}
+	if runtime.GOOS != "darwin" {
+		return empty, nil
+	}
+	script := strings.Join([]string{
+		`tell application "Finder"`,
+		`set output to ""`,
+		`repeat with itemPath in (selection as alias list)`,
+		`set output to output & POSIX path of itemPath & linefeed`,
+		`end repeat`,
+		`return output`,
+		`end tell`,
+	}, "\n")
+	output, err := exec.Command("/usr/bin/osascript", "-e", script).Output()
+	if err != nil {
+		return empty, nil
+	}
+	paths := []string{}
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			paths = append(paths, line)
+		}
+	}
+	return map[string]any{"paths": paths}, nil
+}
+
+type fileSaveRequest struct {
+	Path             string `json:"path"`
+	Content          string `json:"content"`
+	ExpectedRevision string `json:"expectedRevision,omitempty"`
+}
+
+/* 直接写回拖入文件的原路径。仅接受已存在的普通文件，带修订号校验避免覆盖别人改过的内容。 */
+func saveFileAt(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
+	var request fileSaveRequest
+	if err := json.Unmarshal(params, &request); err != nil {
+		return nil, invalidRequest("Invalid save request")
+	}
+	if request.Path == "" || strings.ContainsRune(request.Path, 0) || !filepath.IsAbs(request.Path) {
+		return nil, invalidRequest("Invalid file path")
+	}
+	if len(request.Content) > maxFileBytes || !utf8.ValidString(request.Content) || strings.ContainsRune(request.Content, 0) {
+		return nil, invalidRequest("Invalid file contents")
+	}
+	target := filepath.Clean(request.Path)
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, invalidRequest("File is no longer available")
+	}
+	current, err := os.ReadFile(target)
+	if err != nil {
+		return nil, internalError(err)
+	}
+	if request.ExpectedRevision != "" && revision(current) != request.ExpectedRevision {
+		return nil, invalidRequest("File changed on disk since it was opened")
+	}
+	if err := os.WriteFile(target, []byte(request.Content), info.Mode().Perm()); err != nil {
+		return nil, internalError(err)
+	}
+	return map[string]any{"revision": revision([]byte(request.Content)), "path": filepath.ToSlash(target)}, nil
 }
 
 func pickerCommand(platform, kind string) (string, []string, error) {
