@@ -296,7 +296,7 @@ const strings = {
     readFailed: "Could not open file",
     saveFailed: "Could not save file",
     plainText: "Plain text",
-    dropFilesHere: "Drop files to open",
+    dropFilesHere: "Drop files here or press {mod}+V",
     dropFilesHint: "Text files will be opened in new tabs with syntax highlighting",
     dropTooLarge: "File is too large ({size}). Maximum size is 32 MB.",
     dropOpenFailed: "Could not open dropped file",
@@ -447,7 +447,7 @@ const strings = {
     readFailed: "无法打开文件",
     saveFailed: "无法保存文件",
     plainText: "纯文本",
-    dropFilesHere: "拖放文件到这里打开",
+    dropFilesHere: "拖放文件到这里打开，或按 {mod}+V 粘贴",
     dropFilesHint: "文本文件将在新标签中打开并应用语法高亮",
     dropTooLarge: "文件过大（{size}），最大支持 32 MB。",
     dropOpenFailed: "无法打开拖放的文件",
@@ -941,7 +941,7 @@ function applyLocale() {
   }
   document.querySelectorAll<HTMLElement>("[data-i18n]").forEach((node) => {
     const key = node.dataset.i18n as keyof typeof strings.en;
-    if (key in strings.en) node.textContent = t(key);
+    if (key in strings.en) node.textContent = t(key).replace("{mod}", modifierLabel());
   });
   element("workspace-name").textContent = workspace?.name ?? t("noFolder");
   element("folder-path").textContent = workspace?.path ?? t("startHint");
@@ -4074,14 +4074,58 @@ function isBinaryBytes(bytes: Uint8Array): boolean {
   return nonPrintable / Math.max(bytes.length, 1) > 0.3;
 }
 
+function concatTransferChunks(chunks: Uint8Array[], total: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0];
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+
+/* Windows 记事本保存的 txt 常见 UTF-16LE：ASCII 字符自带 0x00 字节，
+   直接按可打印字节比例判断会被误判成二进制文件。 */
+function guessUtf16(bytes: Uint8Array): "utf-16le" | "utf-16be" | null {
+  const limit = Math.min(bytes.length, 4096) & ~1;
+  if (limit < 4) return null;
+  let evenZero = 0;
+  let oddZero = 0;
+  for (let index = 0; index < limit; index += 2) {
+    const low = bytes[index];
+    const high = bytes[index + 1];
+    if (low === 0 && high !== 0) evenZero += 1;
+    else if (low !== 0 && high === 0) oddZero += 1;
+  }
+  const pairs = limit / 2;
+  if (oddZero > pairs * 0.6) return "utf-16le";
+  if (evenZero > pairs * 0.6) return "utf-16be";
+  return null;
+}
+
+function decodeTransferBytes(bytes: Uint8Array): { text: string; binary: boolean } {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return { text: new TextDecoder("utf-8").decode(bytes.subarray(3)), binary: false };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return { text: new TextDecoder("utf-16le").decode(bytes.subarray(2)), binary: false };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return { text: new TextDecoder("utf-16be").decode(bytes.subarray(2)), binary: false };
+  }
+  const utf16 = guessUtf16(bytes);
+  if (utf16) return { text: new TextDecoder(utf16).decode(bytes), binary: false };
+  if (isBinaryBytes(bytes.subarray(0, 4096))) return { text: "", binary: true };
+  return { text: new TextDecoder("utf-8").decode(bytes), binary: false };
+}
+
 async function readTransferFile(file: TransferFile): Promise<{ text: string; binary: boolean }> {
   const transfer = bridge?.fileTransfer;
   if (!transfer?.read) throw new Error(t("dropOpenFailed"));
-  const decoder = new TextDecoder("utf-8");
-  const parts: string[] = [];
+  const chunks: Uint8Array[] = [];
   let offset = 0;
   let total = 0;
-  let binary = false;
   try {
     for (;;) {
       const chunk = await transfer.read(file.handleId, offset, DROP_CHUNK_BYTES);
@@ -4089,13 +4133,12 @@ async function readTransferFile(file: TransferFile): Promise<{ text: string; bin
       if (bytes.length === 0) break;
       total += bytes.length;
       if (total > MAX_DROP_BYTES) throw new Error("too-large");
-      if (offset === 0) binary = isBinaryBytes(bytes.subarray(0, 4096));
-      parts.push(decoder.decode(bytes, { stream: true }));
+      chunks.push(bytes);
       offset += chunk?.length ?? bytes.length;
       if (chunk?.eof) break;
     }
-    parts.push(decoder.decode());
-    return { text: parts.join(""), binary };
+    if (chunks.length === 0) return { text: "", binary: false };
+    return decodeTransferBytes(concatTransferChunks(chunks, total));
   } finally {
     if (typeof transfer.cancel === "function") await transfer.cancel(file.handleId).catch(() => {});
   }
@@ -4147,39 +4190,18 @@ function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
 }
 
-function readFileAsText(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsText(file);
-  });
-}
-
-function isBinaryContent(content: string): boolean {
-  if (!content) return false;
-  let nonPrintable = 0;
-  const sample = content.slice(0, 4096);
-  for (let index = 0; index < sample.length; index++) {
-    const code = sample.charCodeAt(index);
-    if (code === 0) return true;
-    if (code < 32 && code !== 9 && code !== 10 && code !== 13) nonPrintable++;
-  }
-  return nonPrintable / Math.max(sample.length, 1) > 0.3;
-}
-
 async function openDroppedFile(file: File) {
   if (file.size > MAX_DROP_BYTES) {
     showNotice(t("dropTooLarge").replace("{size}", formatBytes(file.size)));
     return;
   }
   try {
-    const content = await readFileAsText(file);
-    if (isBinaryContent(content)) {
+    const { text, binary } = decodeTransferBytes(new Uint8Array(await file.arrayBuffer()));
+    if (binary) {
       showNotice(`${t("dropOpenFailed")}: ${file.name} — ${t("dropBinary")}`);
       return;
     }
-    openTextAsTab(file.name, content);
+    openTextAsTab(file.name, text);
   } catch (error) {
     showNotice(`${t("dropOpenFailed")}: ${file.name} — ${String(error instanceof Error ? error.message : error)}`);
   }
