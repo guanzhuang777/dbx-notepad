@@ -2128,12 +2128,37 @@ function saveUntitled(tab: EditorTab) {
     return;
   }
   savingUntitled = tab;
+  if (tab.fromDrop && (!workspace || workspace.singleFile) && recentFolders.length > 0) {
+    // 没打开项目时直接复用上一次使用的文件夹，全程不弹窗
+    void saveDropWithRecentFolder(tab).then((handled) => {
+      if (!handled && savingUntitled === tab) {
+        pendingUntitledSave = true;
+        void chooseFolder();
+      }
+    });
+    return;
+  }
   if (!workspace || workspace.singleFile) {
     pendingUntitledSave = true;
     void chooseFolder();
     return;
   }
   showCreateModal("file", "saveAs", tab);
+}
+
+/* 没有打开项目时，把拖拽 / 粘贴来的文件静默存进上一次使用的文件夹。
+   返回 false 表示无法处理（没有历史文件夹），调用方回退到选文件夹流程。 */
+async function saveDropWithRecentFolder(tab: EditorTab): Promise<boolean> {
+  const folder = recentFolders[0];
+  if (!folder) return false;
+  try {
+    const opened = await openWorkspace(folder);
+    if (!opened) return true;
+  } catch {
+    return false;
+  }
+  if (tabs.includes(tab) && tab.untitled && tab.fromDrop) await saveDroppedIntoWorkspace(tab);
+  return true;
 }
 
 /* 拖拽 / 粘贴打开的桌面文件通常以草稿形式存在，看不到磁盘上的原路径。
