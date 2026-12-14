@@ -1,4 +1,4 @@
-module github.com/yuwengueen/dbx-code-editor
+module github.com/guanzhuang777/dbx-notepad
 
 go 1.22
 

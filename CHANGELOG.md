@@ -1,5 +1,21 @@
 # 更新日志 / Changelog
 
+## v0.10.0 · 2026-12-14
+
+### 中文
+
+- 插件标识调整为 io.dbx.notepad，发布者调整为 guanzhuang777，与 GitHub 账号一致。
+- Go 模块路径改为 github.com/guanzhuang777/dbx-notepad，产物可在版本 tag 上干净重建。
+- 文档补充 fork 归属与原生 Sidecar 子进程说明（Git 只读命令、系统文件对话框、开发模式命令）。
+- 移除仓库中误提交的旧构建产物，草稿目录迁移到 io.dbx.notepad。
+
+### English
+
+- Plugin id is now io.dbx.notepad and publisher is guanzhuang777, matching the GitHub account.
+- Go module path is now github.com/guanzhuang777/dbx-notepad so packages can be rebuilt cleanly from the version tag.
+- Docs now state the fork attribution and the sidecar subprocesses (read-only git commands, system file dialogs, dev-mode commands).
+- Removed a stale build artifact from the repository; drafts now live under io.dbx.notepad.
+
 ## v0.9.6 · 2026-12-11
 
 ### 中文
