@@ -15,15 +15,18 @@
 
 ## Sidecar 与子进程
 
-Sidecar 只为已打开的文件或项目目录建立访问范围；项目搜索跳过符号链接。保存请求携带原始文件修订值，发现外部修改时拒绝覆盖，写入同目录临时文件后替换。
+Sidecar 只为已打开的文件或项目目录建立访问范围；项目搜索跳过符号链接。保存请求携带原始文件修订值，发现外部修改时拒绝覆盖，写入同目录临时文件后替换。拖入文件的写回另有一条独立约束：`drop/sources` 会把刚查到的候选路径连同大小、修改时间登记为白名单，`file/save` 只接受白名单内的路径；首次保存用大小与修改时间校验，之后用文件修订值校验。
 
 Sidecar 会启动以下子进程：
 
-- `git status --porcelain` 等只读 Git 命令：打开工作区与保存后刷新标签页修改标记；请求差异视图时读取 `git diff`。
+- `git status --porcelain`、`git diff` 等只读 Git 命令：打开工作区与保存后刷新标签页修改标记；请求差异视图时读取差异。
+- `git add` / `git reset` / `git commit` / `git fetch` / `git pull` / `git push` / `git switch` 等写操作：由 `git/action` RPC 触发，Sidecar 保留完整实现（含网络操作），但本版本界面没有挂载 Git 面板，正常使用不会调用。
+- `/usr/bin/xcode-select -p`（macOS）：解析 Git 可执行文件路径时调用。
+- Finder 选中项查询 `/usr/bin/osascript -e 'tell application "Finder" …'`（仅 macOS）：文件拖入后执行一次，取回原始磁盘路径，使保存能写回原文件；依赖系统「自动化 → 访达」授权，未授权或匹配不到时静默回退。
 - 系统文件对话框：macOS 通过 `/usr/bin/osascript`，Windows 通过 PowerShell，Linux 通过 `zenity` 或 `kdialog`；重复的选择请求会被忽略。
 - 开发模式（`dev/start`）下的 `npm` / `go` 命令：仅用于开发宿主构建与本地预览，界面不暴露。
 
-不执行网络请求，不监听端口。
+Sidecar 自身不主动联网；仅当界面调用 `git/action` 的 fetch/pull/push/sync 时才走网络。不监听端口。
 
 ## 数据存放
 

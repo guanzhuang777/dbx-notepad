@@ -56,12 +56,16 @@
 
 | 子进程 | 触发条件 | 说明 |
 | --- | --- | --- |
-| `git status --porcelain` 等只读命令 | 打开工作区、保存文件后刷新状态 | 用于标签页的修改标记；不执行提交、推送等写操作 |
-| `git -C <dir> diff` 等只读命令 | 请求文件差异视图时 | 仅在界面发起时调用 |
+| `git status --porcelain`、`git -C <dir> diff` | 打开工作区、保存文件后刷新状态；请求文件差异视图时 | 只读命令，用于标签页修改标记与差异视图 |
+| `git add` / `git reset` / `git commit` / `git fetch` / `git pull` / `git push` / `git switch` 等 | 仅当界面调用 `git/action` 时执行 | Sidecar 保留完整的 Git 动作处理（暂存、提交、创建或切换分支、fetch/pull/push/sync）；本版本界面没有挂载 Git 面板，正常使用不会触发，但该能力仍在包内，其中 fetch/pull/push 会访问网络 |
+| `/usr/bin/xcode-select -p`（macOS） | 解析 Git 可执行文件路径时 | 用于定位 Command Line Tools 提供的 `git` |
+| Finder 选中项查询：`/usr/bin/osascript -e 'tell application "Finder" …'`（仅 macOS） | 文件被拖入编辑器后立即执行一次 | 取回拖入文件的原始磁盘路径，使 `⌘S` 能写回原文件；需要一次性的系统「自动化 → 访达」授权，未授权、非 Finder 拖拽或取不到时静默回退为「保存到项目根目录 / 上次使用的文件夹」 |
 | `/usr/bin/osascript`（macOS）、`powershell`（Windows）、`zenity` / `kdialog`（Linux） | 用户点击「打开文件 / 打开文件夹」时 | 弹出系统文件选择对话框；重复请求会被忽略 |
 | `npm` / `go` 命令 | 仅开发模式（`dev/start` RPC，界面不暴露） | 在开发宿主中构建并启动本地预览，用于插件调试 |
 
-Sidecar 不执行网络请求，不在项目目录之外写入文件（草稿写入上述配置目录，文件保存写回用户选定路径）。
+Sidecar 自身不主动联网：只有界面调用 `git/action` 的 `fetch` / `pull` / `push` / `sync` 时才会走网络（本版本界面未挂载 Git 面板，正常使用不会触发）。
+
+写入范围仅限三处：项目根目录内用户保存的文件、用户拖入文件的原始路径（只接受 `drop/sources` 刚登记且大小与修改时间未变的那个文件）、以及配置目录下的草稿。
 
 ## 本地开发与打包
 

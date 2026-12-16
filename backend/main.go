@@ -287,11 +287,23 @@ func defaultSaveFolder() (any, *dbxpluginsdk.PluginError) {
 	return map[string]string{"path": filepath.ToSlash(dir)}, nil
 }
 
+/* 拖入文件的写回白名单：只有刚刚由 drop/sources 取回、且大小与修改时间未被改动的文件才允许写。
+   进程重启后清空，前端重新拖入才会再次登记。 */
+type dropStamp struct {
+	size    int64
+	modTime int64
+}
+
+var dropAllowlist = struct {
+	sync.Mutex
+	paths map[string]dropStamp
+}{paths: map[string]dropStamp{}}
+
 /* DBX 拖放 API 只给只读句柄，不暴露原始路径。macOS 上拖拽源通常就是 Finder 的当前选中项，
-   这里用 AppleScript 取回选中项的 POSIX 路径，供前端按文件名匹配回拖入的文件。
-   取不到（未授权 / 非 Finder 拖拽 / 非 macOS）时返回空列表，前端自动降级。 */
+   这里用 AppleScript 取回选中项的 POSIX 路径，连同大小与修改时间一起返回，供前端按名称 + 大小匹配，
+   同时登记进写回白名单。取不到（未授权 / 非 Finder 拖拽 / 非 macOS）时返回空列表，前端自动降级。 */
 func droppedSourcePaths() (any, *dbxpluginsdk.PluginError) {
-	empty := map[string]any{"paths": []string{}}
+	empty := map[string]any{"paths": []any{}}
 	if runtime.GOOS != "darwin" {
 		return empty, nil
 	}
@@ -308,14 +320,28 @@ func droppedSourcePaths() (any, *dbxpluginsdk.PluginError) {
 	if err != nil {
 		return empty, nil
 	}
-	paths := []string{}
+	entries := []map[string]any{}
+	stamps := map[string]dropStamp{}
 	for _, line := range strings.Split(string(output), "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" {
-			paths = append(paths, line)
+		if line == "" {
+			continue
 		}
+		target := filepath.Clean(line)
+		info, statErr := os.Stat(target)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		key := filepath.ToSlash(target)
+		entries = append(entries, map[string]any{
+			"path": key, "name": info.Name(), "size": info.Size(), "mtimeMs": info.ModTime().UnixMilli(),
+		})
+		stamps[key] = dropStamp{size: info.Size(), modTime: info.ModTime().UnixNano()}
 	}
-	return map[string]any{"paths": paths}, nil
+	dropAllowlist.Lock()
+	dropAllowlist.paths = stamps
+	dropAllowlist.Unlock()
+	return map[string]any{"paths": entries}, nil
 }
 
 type fileSaveRequest struct {
@@ -324,7 +350,8 @@ type fileSaveRequest struct {
 	ExpectedRevision string `json:"expectedRevision,omitempty"`
 }
 
-/* 直接写回拖入文件的原路径。仅接受已存在的普通文件，带修订号校验避免覆盖别人改过的内容。 */
+/* 直接写回拖入文件的原路径。只接受刚由 drop/sources 登记的文件（不接受任意绝对路径）；
+   首次保存用大小 + 修改时间校验，之后用文件修订值校验，避免覆盖别人改过的内容。 */
 func saveFileAt(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
 	var request fileSaveRequest
 	if err := json.Unmarshal(params, &request); err != nil {
@@ -337,6 +364,13 @@ func saveFileAt(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
 		return nil, invalidRequest("Invalid file contents")
 	}
 	target := filepath.Clean(request.Path)
+	key := filepath.ToSlash(target)
+	dropAllowlist.Lock()
+	stamp, allowed := dropAllowlist.paths[key]
+	dropAllowlist.Unlock()
+	if !allowed {
+		return nil, invalidRequest("File was not opened from a drag & drop")
+	}
 	info, err := os.Stat(target)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, invalidRequest("File is no longer available")
@@ -345,13 +379,22 @@ func saveFileAt(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
 	if err != nil {
 		return nil, internalError(err)
 	}
-	if request.ExpectedRevision != "" && revision(current) != request.ExpectedRevision {
+	if request.ExpectedRevision != "" {
+		if revision(current) != request.ExpectedRevision {
+			return nil, invalidRequest("File changed on disk since it was opened")
+		}
+	} else if info.Size() != stamp.size || info.ModTime().UnixNano() != stamp.modTime {
 		return nil, invalidRequest("File changed on disk since it was opened")
 	}
 	if err := os.WriteFile(target, []byte(request.Content), info.Mode().Perm()); err != nil {
 		return nil, internalError(err)
 	}
-	return map[string]any{"revision": revision([]byte(request.Content)), "path": filepath.ToSlash(target)}, nil
+	if updated, statErr := os.Stat(target); statErr == nil {
+		dropAllowlist.Lock()
+		dropAllowlist.paths[key] = dropStamp{size: updated.Size(), modTime: updated.ModTime().UnixNano()}
+		dropAllowlist.Unlock()
+	}
+	return map[string]any{"revision": revision([]byte(request.Content)), "path": key}, nil
 }
 
 func pickerCommand(platform, kind string) (string, []string, error) {
@@ -729,7 +772,7 @@ func internalError(err error) *dbxpluginsdk.PluginError {
 }
 
 func main() {
-	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.4", Capabilities: []string{}}
+	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.5", Capabilities: []string{}}
 	store, err := newDraftStore()
 	if err != nil {
 		log.Fatal(err)

@@ -4277,20 +4277,24 @@ async function readTransferFile(file: TransferFile): Promise<{ text: string; bin
 }
 
 /* 宿主拖放不给原路径；macOS 上拖拽源一般就是 Finder 选中项，按文件名反查回原路径 */
-async function dropSourcePaths(): Promise<string[]> {
+async function dropSourcePaths(): Promise<DropSource[]> {
   try {
-    const result = await invoke<{ paths?: string[] }>("drop/sources", {});
-    return Array.isArray(result?.paths) ? result.paths.filter((item) => typeof item === "string") : [];
+    const result = await invoke<{ paths?: DropSource[] }>("drop/sources", {});
+    return Array.isArray(result?.paths) ? result.paths.filter((item) => item && typeof item.path === "string") : [];
   } catch {
     return [];
   }
 }
 
-function matchDropSource(name: string, sources: string[]): string {
+/* 名称与大小都一致才认为匹配，避免同名但内容不同的文件被误写回 */
+function matchDropSource(name: string, size: number, sources: DropSource[]): string {
   if (!name) return "";
   const expected = name.trim();
-  return sources.find((item) => item && !item.endsWith("/") && item.split("/").pop() === expected) ?? "";
+  const hit = sources.find((item) => item.name === expected && (!size || item.size === size));
+  return hit?.path ?? "";
 }
+
+interface DropSource { path: string; name: string; size: number }
 
 async function handleTransferDrops(files: TransferFile[]) {
   const sources = await dropSourcePaths();
@@ -4306,7 +4310,7 @@ async function handleTransferDrops(files: TransferFile[]) {
         showNotice(`${t("dropOpenFailed")}: ${name} — ${t("dropBinary")}`);
         continue;
       }
-      openTextAsTab(name, text, true, matchDropSource(name, sources));
+      openTextAsTab(name, text, true, matchDropSource(name, file.size ?? 0, sources));
     } catch (error) {
       const message = String(error instanceof Error ? error.message : error);
       if (message === "too-large") showNotice(t("dropTooLarge").replace("{size}", formatBytes(file.size ?? 0)));

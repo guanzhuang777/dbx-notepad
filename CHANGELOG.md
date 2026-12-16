@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## v0.10.5 · 2026-12-16
+
+### 中文
+
+- 拖入文件的写回范围收紧：只允许写入刚由拖拽查询登记、且大小与修改时间未变的那一个文件，首次保存即校验，不再接受任意绝对路径。
+- 拖入文件的原路径匹配改为「文件名 + 文件大小」双重比对，避免同名不同内容的文件被误写回。
+- README 与 PROJECT 补充拖拽查询 Finder 选中项、Git 动作与网络访问、xcode-select 等子进程的如实说明。
+
+### English
+
+- Writing back a dropped file is now restricted to the single path registered by the drag query whose size and modification time are unchanged, validated from the very first save; arbitrary absolute paths are rejected.
+- Matching a dropped file to its original path now compares both name and size, so a same-named but different file is never overwritten.
+- README and PROJECT now document the Finder selection lookup, Git actions and network access, and the xcode-select subprocess truthfully.
+
 ## v0.10.4 · 2026-12-14
 
 ### 中文
