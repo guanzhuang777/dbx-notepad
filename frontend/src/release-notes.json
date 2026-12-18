@@ -1,6 +1,28 @@
 {
   "releases": [
     {
+      "version": "0.10.7",
+      "date": "2026-12-18",
+      "zh": [
+        "修复首次拖入文件后按保存却在当前目录生成副本、没有写回原文件的问题：保存前会重新识别拖放来源，并在 macOS 上通过 Spotlight 按文件名和原始大小唯一反查；存在多个同名同大小候选时不自动覆盖。",
+        "修复连续输入时左下角保存状态频繁闪烁的问题：相同状态不再重复写入页面，快速草稿保存不再闪现“正在保存”，只有较慢的保存才显示进行中状态。",
+        "关闭未保存文件标签时新增“保存并关闭”：保存成功后才关闭标签；取消保存或另存为失败时保留标签和已编辑内容。",
+        "项目面板默认收起；展开后作为固定侧栏推动编辑区收窄，不再覆盖编辑器内容，并适配不同窗口宽度。",
+        "移除冗余的底部面板开关，界面布局更聚焦于文档编辑。",
+        "状态栏显示当前文件完整路径，空间不足时省略前部目录并保留文件名。",
+        "关闭文件标签时同步清理上一个文件的“已保存”提示，避免提示条残留。"
+      ],
+      "en": [
+        "Fixed a bug where saving a file dropped into the plugin for the first time created a copy in the current folder instead of writing back to the original file: the drop source is recovered before save, and macOS Spotlight is used to find a unique match by file name and original size; ambiguous same-name/same-size candidates are never overwritten automatically.",
+        "Fixed the save status flickering while typing: unchanged status text is no longer rewritten, fast draft saves no longer flash the saving state, and the in-progress indicator appears only for slower saves.",
+        "Added Save and Close to the unsaved-file confirmation: the tab closes only after a successful save, while canceling or a failed Save As keeps the tab and edited content.",
+        "The project panel now starts collapsed; opening it reserves layout space and narrows the editor instead of covering content, with responsive widths for smaller windows.",
+        "Removed the redundant bottom-panel toggle to keep the interface focused on document editing.",
+        "The status bar now shows the current file's full path, truncating leading directories while preserving the file name when space is limited.",
+        "Closing a file tab now clears the previous file's Saved notice so stale messages no longer remain."
+      ]
+    },
+    {
       "version": "0.10.6",
       "date": "2026-12-18",
       "zh": [

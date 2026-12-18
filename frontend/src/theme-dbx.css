@@ -222,52 +222,58 @@
 .menu-item:focus-visible .menu-path-name { color: inherit; }
 .menu-separator { margin: 4px 4px; background: var(--line-soft); }
 
-/* ---------- 左侧面板：滑出抽屉 ---------- */
+/* ---------- 左侧项目面板：常驻停靠 / 缩回 ---------- */
 .workspace-layout {
-  display: block;
+  --project-panel-width: 268px;
+  display: flex;
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
 }
+@media (max-width: 720px) { .workspace-layout { --project-panel-width: 220px; } }
+@media (max-width: 520px) { .workspace-layout { --project-panel-width: 180px; } }
 
-.activity-bar {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 46px;
-  z-index: 23;
-  transform: translateX(-100%);
-  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1);
-  background: var(--panel-bg);
-  border-right: 1px solid var(--line);
-}
+/* 源代码管理入口已移除，git-panel 注入的活动栏不再展示 */
+.activity-bar { display: none; }
 
 .explorer {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 46px;
-  width: 268px;
-  z-index: 22;
-  transform: translateX(calc(-100% - 46px));
-  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  position: relative;
+  top: auto;
+  bottom: auto;
+  left: auto;
+  flex: 0 0 var(--project-panel-width);
+  width: var(--project-panel-width);
+  z-index: auto;
+  transform: none;
   background: var(--panel-bg);
   border-right: 1px solid var(--line);
-  box-shadow: 12px 0 32px rgba(15, 23, 42, 0.10);
+  box-shadow: none;
+  overflow: hidden;
+  margin-left: 0;
+  opacity: 1;
+  transition:
+    margin-left 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.18s ease,
+    visibility 0s;
 }
 
-.app-shell.drawer-open .activity-bar,
-.app-shell.drawer-open .explorer { transform: translateX(0); }
-
-.drawer-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  background: rgba(15, 23, 42, 0.10);
+.app-shell.sidebar-hidden .explorer {
+  margin-left: calc(var(--project-panel-width) * -1);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    margin-left 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.18s ease,
+    visibility 0s linear 0.18s;
 }
+
+.drawer-backdrop { display: none !important; }
 
 .sidebar-resizer { display: none; }
+
+.editor-pane { flex: 1 1 auto; min-width: 0; }
+.ai-workbench { flex: 0 0 340px; width: 340px; max-width: 42vw; }
 .panel-heading {
   height: 38px;
   flex-basis: 38px;
@@ -396,10 +402,9 @@
 .tab-actions { gap: 2px; padding: 0; border-left: 0; }
 .new-tab-button { font-size: 18px; font-weight: 400; }
 
-/* ---------- 编辑区：全宽 ---------- */
+/* ---------- 编辑区：作为 flex 子项随项目面板伸缩（不再绝对定位覆盖面板） ---------- */
 .editor-pane {
-  position: absolute;
-  inset: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -571,11 +576,6 @@
   color: var(--faint);
   font-size: 10.5px;
 }
-
-/* ---------- 底部面板 ---------- */
-.bottom-panel-bar { border-top: 1px solid var(--line); background: var(--pane-bg); }
-.bottom-tab { height: 30px; border-radius: 6px; font-size: 12px; }
-.bottom-tab.active { background: var(--raised-bg); color: var(--text); }
 
 /* ---------- Markdown 预览 ---------- */
 .markdown-preview { background: var(--editor-bg); }

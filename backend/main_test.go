@@ -259,3 +259,34 @@ func TestCreateFileAndFolderInsideWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestUniqueSizedDropSourcePrefersExactFile(t *testing.T) {
+	originalDir := t.TempDir()
+	otherDir := t.TempDir()
+	original := filepath.Join(originalDir, "500万字数据.txt")
+	wrongSize := filepath.Join(otherDir, "500万字数据.txt")
+	if err := os.WriteFile(original, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wrongSize, []byte("different-size"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hit := selectUniqueSizedDropSource("500万字数据.txt", info.Size(), []string{wrongSize, original})
+	if hit == nil || hit.Path != filepath.ToSlash(original) || hit.Size != info.Size() {
+		t.Fatalf("expected exact original candidate, got %#v", hit)
+	}
+
+	duplicateDir := t.TempDir()
+	duplicate := filepath.Join(duplicateDir, "500万字数据.txt")
+	if err := os.WriteFile(duplicate, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if ambiguous := selectUniqueSizedDropSource("500万字数据.txt", info.Size(), []string{original, duplicate}); ambiguous != nil {
+		t.Fatalf("same name and size in multiple locations must be ambiguous, got %#v", ambiguous)
+	}
+}

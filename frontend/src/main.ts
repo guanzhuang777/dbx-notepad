@@ -103,6 +103,7 @@ interface EditorTab {
   fromDrop?: boolean;
   /* 拖拽 / 粘贴打开的文件在磁盘上的原路径，已知时 ⌘S 直接覆盖原文件 */
   sourcePath?: string;
+  sourceSize?: number;
   languageId: LanguageId;
   languageAuto: boolean;
   preview?: boolean;
@@ -124,6 +125,7 @@ interface DraftRecord {
   /* 拖拽 / 粘贴打开的桌面文件：重启恢复后仍应直接保存，而不是弹另存为 */
   fromDrop?: boolean;
   sourcePath?: string;
+  sourceSize?: number;
 }
 
 interface WordImportInfo { assetFolder: string; imageCount: number }
@@ -136,6 +138,8 @@ interface DraftQueue {
   latest: DraftRecord | null;
   running: Promise<void> | null;
   discarded: boolean;
+  savingIndicatorTimer: ReturnType<typeof setTimeout> | null;
+  showSavingIndicator: boolean;
 }
 
 type Locale = "en" | "zh";
@@ -195,17 +199,10 @@ const strings = {
     projectFiles: "Project files",
     editorMenu: "Editor menu",
     editorRegion: "Editor",
-    bottomPanelRegion: "Bottom panel",
     resizeProjectPanel: "Resize project panel",
-    closeBottomPanel: "Close bottom panel",
     languageAuto: "Auto detect",
     openEditors: "OPEN EDITORS",
     files: "FILES",
-    output: "Output",
-    terminal: "Terminal",
-    problems: "Problems",
-    panelReserved: "This panel is reserved for a future version.",
-    outputReady: "Editor output will appear here.",
     browse: "Browse…",
     menuFile: "File",
     menuEdit: "Edit",
@@ -217,13 +214,13 @@ const strings = {
     replaceInFile: "Replace in file",
     undo: "Undo",
     redo: "Redo",
-    toggleBottomPanel: "Toggle bottom panel",
     quickActions: "Quick actions",
     toggleTheme: "Toggle theme",
     untitled: "Untitled",
     saveAs: "Save file as",
     open: "Open",
     save: "Save",
+    saveAndClose: "Save and close",
     goToFile: "Go to file",
     commands: "Commands",
     projectPanel: "Project",
@@ -278,6 +275,7 @@ const strings = {
     keepEditing: "Keep editing",
     discard: "Discard",
     discardTitle: "Discard changes?",
+    saveBeforeCloseTitle: "Save changes before closing?",
     noFolder: "No folder open",
     startHint: "Open a folder to get started.",
     emptyFolder: "This folder is empty.",
@@ -347,17 +345,10 @@ const strings = {
     projectFiles: "项目文件",
     editorMenu: "编辑器菜单",
     editorRegion: "编辑区",
-    bottomPanelRegion: "底部面板",
     resizeProjectPanel: "调整项目栏宽度",
-    closeBottomPanel: "关闭底部面板",
     languageAuto: "自动识别",
     openEditors: "已打开的编辑器",
     files: "文件",
-    output: "输出",
-    terminal: "终端",
-    problems: "问题",
-    panelReserved: "这个面板将在后续版本接入。",
-    outputReady: "编辑器输出会显示在这里。",
     browse: "浏览…",
     menuFile: "文件",
     menuEdit: "编辑",
@@ -369,13 +360,13 @@ const strings = {
     replaceInFile: "在文件中替换",
     undo: "撤销",
     redo: "重做",
-    toggleBottomPanel: "切换底部面板",
     quickActions: "快捷操作",
     toggleTheme: "切换主题",
     untitled: "未命名",
     saveAs: "文件另存为",
     open: "打开",
     save: "保存",
+    saveAndClose: "保存并关闭",
     goToFile: "前往文件",
     commands: "命令",
     projectPanel: "项目",
@@ -430,6 +421,7 @@ const strings = {
     keepEditing: "继续编辑",
     discard: "放弃更改",
     discardTitle: "放弃未保存的更改？",
+    saveBeforeCloseTitle: "关闭前保存更改？",
     noFolder: "未打开文件夹",
     startHint: "打开文件夹开始编辑。",
     emptyFolder: "此文件夹为空。",
@@ -489,6 +481,8 @@ let createKind: "file" | "directory" = "file";
 let createMode: "new" | "saveAs" = "new";
 let savingUntitled: EditorTab | null = null;
 let pendingUntitledSave = false;
+let untitledSaveOutcome: { tab: EditorTab; resolve: (saved: boolean) => void } | null = null;
+let browsingCreateSave = false;
 let untitledCount = 0;
 const prefersDark = typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
 let themePreference: "light" | "dark" = prefersDark ? "dark" : "light";
@@ -528,7 +522,6 @@ const phraseCompartment = new Compartment();
 const columnCompartment = new Compartment();
 let columnMode = false;
 let openMenu: MenuName | null = null;
-let bottomPanelTab: "output" | "terminal" | "problems" = "output";
 let pendingEncodingEntry: Entry | null = null;
 let nativePickerOpen = false;
 let markdownPreviewTimer: number | undefined;
@@ -599,7 +592,6 @@ const vscodeEditorKeymap: KeyBinding[] = [
   { key: "Mod-k Mod-j", run: unfoldAll },
   { key: "Mod-k m", run: () => { showPalette("languages"); return true; } },
   { key: "Mod-k Mod-t", run: () => { toggleTheme(); return true; } },
-  { key: "Mod-j", run: () => { setBottomPanelVisible(element("bottom-panel").hidden); return true; } },
   { key: "Mod-Shift-s", run: () => { void saveAs(); return true; }, preventDefault: true }
 ];
 
@@ -915,6 +907,16 @@ function absolutePathForTab(tab: EditorTab): string | null {
   return (folder.endsWith("/") ? folder : folder + "/") + tab.path;
 }
 
+function displayPathForTab(tab: EditorTab): string {
+  if (tab.sourcePath) return normalizedLocalPath(tab.sourcePath);
+  if (tab.gitDiff && workspace) {
+    const root = normalizedLocalPath(workspace.path);
+    const relativePath = tab.gitDiff.path.replace(/^\/+/, "");
+    return root.endsWith("/") ? root + relativePath : `${root}/${relativePath}`;
+  }
+  return absolutePathForTab(tab) ?? "";
+}
+
 function rememberFilePosition(tab: EditorTab) {
   const path = absolutePathForTab(tab);
   if (!path) return;
@@ -967,10 +969,9 @@ function applyLocale() {
     ["open-file", "openFile"], ["file-encoding", "selectEncoding"],
     ["new-file", "newFile"], ["new-folder", "newFolder"], ["toggle-theme", "toggleTheme"],
     ["new-temporary-file", "newTemporaryFile"],
-    ["toggle-bottom-panel", "toggleBottomPanel"], ["file-type", "selectLanguage"],
+    ["file-type", "selectLanguage"],
     ["editor-font", "selectFont"], ["font-size-decrease", "decreaseFontSize"],
     ["font-size-increase", "increaseFontSize"], ["editor-font-size", "resetFontSize"],
-    ["close-bottom-panel", "closeBottomPanel"],
     ["toggle-markdown-preview", "previewMarkdown"],
     ["close-markdown-preview", "closeMarkdownPreview"]
   ] as const) {
@@ -982,7 +983,6 @@ function applyLocale() {
   element("explorer").setAttribute("aria-label", t("projectFiles"));
   element("menu-bar").setAttribute("aria-label", t("editorMenu"));
   element("editor-pane").setAttribute("aria-label", t("editorRegion"));
-  element("bottom-panel").setAttribute("aria-label", t("bottomPanelRegion"));
   element("sidebar-resizer").setAttribute("aria-label", t("resizeProjectPanel"));
   element("markdown-preview").setAttribute("aria-label", t("previewMarkdown"));
   element<HTMLInputElement>("project-search-input").placeholder = t("searchProjectText");
@@ -1006,7 +1006,6 @@ function applyLocale() {
   renderWelcome();
   syncMarkdownPreview();
   renderProjectSearchResults();
-  renderBottomPanel();
   if (openMenu) renderMenu(openMenu);
   if (!element("palette").hidden) renderPalette();
   if (!element("release-notes-modal").hidden) renderReleaseNotes();
@@ -1111,8 +1110,16 @@ function draftSnapshot(tab: EditorTab): DraftRecord {
     wordImport: tab.wordImport,
     id: draftId(tab), name: tab.name, content: tab.content, languageId: tab.languageId,
     languageAuto: tab.languageAuto, selection: tab.selection, scrollTop: tab.scrollTop, updatedAt: Date.now(),
-    fromDrop: tab.fromDrop, sourcePath: tab.sourcePath
+    fromDrop: tab.fromDrop, sourcePath: tab.sourcePath, sourceSize: tab.sourceSize
   };
+}
+
+const DRAFT_SAVING_INDICATOR_DELAY_MS = 450;
+
+function clearDraftSavingIndicator(queue: DraftQueue) {
+  if (queue.savingIndicatorTimer) clearTimeout(queue.savingIndicatorTimer);
+  queue.savingIndicatorTimer = null;
+  queue.showSavingIndicator = false;
 }
 
 function pumpDraft(id: string, queue: DraftQueue) {
@@ -1122,9 +1129,16 @@ function pumpDraft(id: string, queue: DraftQueue) {
     while (queue.latest && !queue.discarded) {
       const snapshot = queue.latest;
       queue.latest = null;
+      clearDraftSavingIndicator(queue);
+      queue.savingIndicatorTimer = setTimeout(() => {
+        queue.showSavingIndicator = true;
+        const tab = tabs.find((item) => item.untitled && draftId(item) === id);
+        if (tab === activeTab()) updateStatus();
+      }, DRAFT_SAVING_INDICATOR_DELAY_MS);
       try {
         await invoke("draft/save", snapshot as unknown as Record<string, unknown>);
         const tab = tabs.find((item) => item.untitled && draftId(item) === id);
+        clearDraftSavingIndicator(queue);
         if (tab && !queue.latest && tab.content === snapshot.content && tab.languageId === snapshot.languageId) {
           tab.draftPersisted = true;
           tab.draftError = false;
@@ -1132,6 +1146,7 @@ function pumpDraft(id: string, queue: DraftQueue) {
         }
         draftErrorShown = false;
       } catch (error) {
+        clearDraftSavingIndicator(queue);
         const tab = tabs.find((item) => item.untitled && draftId(item) === id);
         if (tab) {
           tab.draftError = true;
@@ -1144,6 +1159,7 @@ function pumpDraft(id: string, queue: DraftQueue) {
       }
     }
   })().catch((error) => {
+    clearDraftSavingIndicator(queue);
     const tab = tabs.find((item) => item.untitled && draftId(item) === id);
     if (tab) {
       tab.draftError = true;
@@ -1154,6 +1170,7 @@ function pumpDraft(id: string, queue: DraftQueue) {
       draftErrorShown = true;
     }
   }).finally(() => {
+    clearDraftSavingIndicator(queue);
     queue.running = null;
     if (queue.latest && !queue.discarded) pumpDraft(id, queue);
   });
@@ -1177,16 +1194,21 @@ function queueDraftSave(tab: EditorTab) {
     tab.draftPersisted = false;
     tab.draftSkipped = true;
     const queue = draftQueues.get(draftId(tab));
-    if (queue) queue.latest = null;
+    if (queue) {
+      queue.latest = null;
+      clearDraftSavingIndicator(queue);
+    }
     if (tab === activeTab()) updateStatus();
     return;
   }
   tab.draftSkipped = false;
-  tab.draftPersisted = false;
   const id = draftId(tab);
   let queue = draftQueues.get(id);
   if (!queue) {
-    queue = { latest: null, running: null, discarded: false };
+    queue = {
+      latest: null, running: null, discarded: false,
+      savingIndicatorTimer: null, showSavingIndicator: false
+    };
     draftQueues.set(id, queue);
   }
   queue.latest = draftSnapshot(tab);
@@ -1216,6 +1238,7 @@ async function deleteDraft(id: string) {
   if (queue) {
     queue.discarded = true;
     queue.latest = null;
+    clearDraftSavingIndicator(queue);
     await queue.running;
     draftQueues.delete(id);
   }
@@ -1249,6 +1272,7 @@ async function restoreDrafts() {
       sourcePath: typeof draft.sourcePath === "string" && draft.sourcePath ? draft.sourcePath : undefined,
       languageId: normalizeLanguageId(draft.languageId),
       languageAuto: Boolean(draft.languageAuto), draftPersisted: true, draftError: false,
+      sourceSize: typeof draft.sourceSize === "number" && Number.isFinite(draft.sourceSize) ? draft.sourceSize : undefined,
       wordImport: draft.wordImport, preview: Boolean(draft.wordImport)
     };
     tabs.push(tab);
@@ -1264,15 +1288,26 @@ async function restoreDrafts() {
   if (unreadable) showNotice(`${t("draftRestoreFailed")}: ${unreadable}`);
 }
 
+function setTextIfChanged(target: HTMLElement, value: string) {
+  if (target.textContent !== value) target.textContent = value;
+}
+
 function updateStatus() {
   const tab = activeTab();
   const status = element("save-state");
-  status.textContent = tab?.gitDiff ? (locale === "zh" ? (tab.gitDiff.ai ? "AI 修改 · 只读" : "Git 差异 · 只读") : (tab.gitDiff.ai ? "AI changes · Read only" : "Git diff · Read only")) : busy ? t("saving") : tab?.untitled ?
-    (tab.draftError ? t("draftSaveFailed") : tab.draftSkipped ? t("draftSkippedLarge") : tab.draftPersisted ? t("draftSaved") : t("draftSaving")) :
+  const draftQueue = tab?.untitled ? draftQueues.get(draftId(tab)) : undefined;
+  const statusText = tab?.gitDiff ? (locale === "zh" ? (tab.gitDiff.ai ? "AI 修改 · 只读" : "Git 差异 · 只读") : (tab.gitDiff.ai ? "AI changes · Read only" : "Git diff · Read only")) : busy ? t("saving") : tab?.untitled ?
+    (tab.draftError ? t("draftSaveFailed") : tab.draftSkipped ? t("draftSkippedLarge") : (draftQueue?.showSavingIndicator || !tab.draftPersisted) ? t("draftSaving") : t("draftSaved")) :
     tab ? (tab.dirty ? t("unsaved") : t("saved")) : t("ready");
-  element("file-type").textContent = tab ? languageLabel(tab.languageId) : t("plainText");
+  setTextIfChanged(status, statusText);
+  const filePath = element("file-path");
+  const filePathText = tab ? displayPathForTab(tab) : "";
+  setTextIfChanged(filePath, filePathText);
+  if (filePath.title !== filePathText) filePath.title = filePathText;
+  filePath.toggleAttribute("hidden", !filePathText);
+  setTextIfChanged(element("file-type"), tab ? languageLabel(tab.languageId) : t("plainText"));
   element<HTMLButtonElement>("file-type").disabled = !tab || Boolean(tab.gitDiff);
-  element("file-encoding").textContent = (tab?.encoding ?? "utf-8").toUpperCase().replace("UTF-8-BOM", "UTF-8 BOM");
+  setTextIfChanged(element("file-encoding"), (tab?.encoding ?? "utf-8").toUpperCase().replace("UTF-8-BOM", "UTF-8 BOM"));
   element<HTMLButtonElement>("file-encoding").disabled = !tab || Boolean(tab.untitled || tab.gitDiff);
   element("save-file").hidden = !tab;
   element("save-file").toggleAttribute("disabled", !tab || (!tab.dirty && !tab.untitled) || busy);
@@ -1284,15 +1319,15 @@ function updateStatus() {
   element("collapse-all-folders").toggleAttribute("disabled", !workspace || Boolean(workspace.singleFile));
   element("new-file").toggleAttribute("disabled", !workspace || Boolean(workspace.singleFile));
   element("new-folder").toggleAttribute("disabled", !workspace || Boolean(workspace.singleFile));
-  element("quick-open-label").textContent = workspace ? t("goToFile") : t("openFolder");
-  element("workspace-name").textContent = workspace?.name ?? t("noFolder");
-  element("folder-path").textContent = workspace?.path ?? t("startHint");
+  setTextIfChanged(element("quick-open-label"), workspace ? t("goToFile") : t("openFolder"));
+  setTextIfChanged(element("workspace-name"), workspace?.name ?? t("noFolder"));
+  setTextIfChanged(element("folder-path"), workspace?.path ?? t("startHint"));
   document.querySelector(".status-light")?.classList.toggle("dirty", Boolean(tab?.dirty));
   if (editor && tab) {
     const position = editor.state.doc.lineAt(editor.state.selection.main.head);
-    element("cursor-position").textContent = `${t("line")} ${position.number}, ${t("column")} ${editor.state.selection.main.head - position.from + 1}`;
+    setTextIfChanged(element("cursor-position"), `${t("line")} ${position.number}, ${t("column")} ${editor.state.selection.main.head - position.from + 1}`);
   } else {
-    element("cursor-position").textContent = `${t("line")} 1, ${t("column")} 1`;
+    setTextIfChanged(element("cursor-position"), `${t("line")} 1, ${t("column")} 1`);
   }
 }
 
@@ -1445,7 +1480,7 @@ function renderTree() {
           if (node.expanded) collapseFolders([node]);
           else void expandFolders([node]);
         } else if (node.kind === "directory") void toggleDirectory(node);
-        else if (node.kind === "file") void openFile(node).finally(() => setSidebarVisible(false));
+        else if (node.kind === "file") void openFile(node);
       };
       row.onkeydown = (event) => {
         const rows = Array.from(root.querySelectorAll<HTMLButtonElement>(".tree-row:not(.symlink)"));
@@ -1665,8 +1700,9 @@ function renderEditor(resetState = false) {
           if (update.selectionSet || update.docChanged) {
             tab.selection = update.state.selection.main.head;
             tab.scrollTop = update.view.scrollDOM.scrollTop;
-            if (tab.untitled) queueDraftSave(tab);
-            else rememberFilePosition(tab);
+            // 只有文档内容真的变化时才落草稿；纯光标/选区移动不应触发“正在保存临时随笔”。
+            if (update.docChanged && tab.untitled) queueDraftSave(tab);
+            else if (!tab.untitled) rememberFilePosition(tab);
             updateStatus();
           }
         })
@@ -1681,8 +1717,8 @@ function renderEditor(resetState = false) {
   editor.scrollDOM.addEventListener("scroll", () => {
     if (editorTab !== tab || !editor || restoringPosition) return;
     tab.scrollTop = editor.scrollDOM.scrollTop;
-    if (tab.untitled) queueDraftSave(tab);
-    else rememberFilePosition(tab);
+    // 滚动只更新内存位置；随笔草稿随内容变更或切换标签时统一落盘，避免滚动时反复闪烁保存状态。
+    if (!tab.untitled) rememberFilePosition(tab);
   }, { passive: true });
   if (restoringPosition) requestAnimationFrame(() => {
     if (editorTab === tab && editor) editor.scrollDOM.scrollTop = restoredScrollTop;
@@ -1831,31 +1867,80 @@ async function openFile(node: Entry, encoding = "") {
   }
 }
 
-async function saveActive() {
+function trackUntitledSave(tab: EditorTab): Promise<boolean> {
+  return new Promise((resolve) => {
+    untitledSaveOutcome = { tab, resolve };
+  });
+}
+
+function completeUntitledSave(tab: EditorTab, saved: boolean) {
+  const pending = untitledSaveOutcome;
+  if (!pending || pending.tab !== tab) return;
+  untitledSaveOutcome = null;
+  pending.resolve(saved);
+}
+
+async function saveActive(): Promise<boolean> {
   const tab = activeTab();
   const currentWorkspace = workspace;
-  if (!tab || tab.gitDiff || (!tab.dirty && !tab.untitled) || busy) return;
-  if (tab.sourcePath) { void saveToSourcePath(tab); return; }
-  if (tab.untitled) { saveUntitled(tab); return; }
-  if (!currentWorkspace) return;
+  if (!tab || tab.gitDiff || (!tab.dirty && !tab.untitled) || busy) return false;
+  if (tab.sourcePath) return saveToSourcePath(tab);
+  if (tab.untitled && tab.fromDrop) {
+    const recoveredSource = await recoverDropSourceBeforeSave(tab);
+    if (recoveredSource) return saveToSourcePath(tab);
+  }
+  if (tab.untitled) {
+    const outcome = trackUntitledSave(tab);
+    try {
+      saveUntitled(tab);
+    } catch (error) {
+      completeUntitledSave(tab, false);
+      showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`);
+    }
+    return outcome;
+  }
+  if (!currentWorkspace) return false;
   const snapshot = tab.content;
   busy = true;
   updateStatus();
+  let saved = false;
   try {
     const result = await saveDocument(currentWorkspace, tab, snapshot);
-    if (workspace !== currentWorkspace) return;
+    if (workspace !== currentWorkspace) return false;
     tab.revision = result.revision;
     tab.savedContent = snapshot;
     void gitPanel.refresh();
     tab.dirty = tab.content !== snapshot;
     hideNotice();
     renderTabs();
+    saved = true;
   } catch (error) {
     showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`, t("reload"), () => { void reloadActive(); });
   } finally {
     busy = false;
     updateStatus();
   }
+  return saved;
+}
+
+async function recoverDropSourceBeforeSave(tab: EditorTab): Promise<boolean> {
+  if (tab.sourcePath) return true;
+  const sourceSize = typeof tab.sourceSize === "number" && tab.sourceSize > 0 ? tab.sourceSize : 0;
+  busy = true;
+  updateStatus();
+  let sources: DropSource[] = [];
+  try {
+    sources = await dropSourcePaths({ name: tab.name, size: sourceSize });
+  } finally {
+    busy = false;
+    updateStatus();
+  }
+  const sourcePath = matchDropSource(tab.name, sourceSize, sources);
+  if (!sourcePath) return false;
+  tab.sourcePath = sourcePath;
+  if (sourceSize) tab.sourceSize = sourceSize;
+  queueDraftSave(tab);
+  return true;
 }
 
 async function saveSourceFileContent(target: string, revision: string, content: string): Promise<{ revision: string; path?: string }> {
@@ -1877,9 +1962,9 @@ async function saveSourceFileContent(target: string, revision: string, content: 
 }
 
 /* 已知拖入文件的原路径时，⌘S 直接覆盖原文件，不再产生副本 */
-async function saveToSourcePath(tab: EditorTab) {
+async function saveToSourcePath(tab: EditorTab): Promise<boolean> {
   const target = tab.sourcePath;
-  if (!target || busy) return;
+  if (!target || busy) return false;
   const snapshot = tab.content;
   busy = true;
   updateStatus();
@@ -1890,8 +1975,8 @@ async function saveToSourcePath(tab: EditorTab) {
     } catch (firstError) {
       const message = String(firstError instanceof Error ? firstError.message : firstError);
       if (!/not opened from a drag|File was not opened/i.test(message)) throw firstError;
-      // Sidecar 重启会清空内存白名单；若 Finder 仍选中该文件，重新登记后重试一次。
-      const sources = await dropSourcePaths();
+      // Sidecar 重启会清空内存白名单；重新通过 Finder / Spotlight 登记后重试一次。
+      const sources = await dropSourcePaths({ name: tab.name, size: tab.sourceSize ?? 0 });
       if (!sources.some((item) => item.path === target)) throw firstError;
       result = await saveSourceFileContent(target, tab.revision, snapshot);
     }
@@ -1901,8 +1986,10 @@ async function saveToSourcePath(tab: EditorTab) {
     renderTabs();
     hideNotice();
     showNotice(`${t("saved")}: ${result.path ?? target}`);
+    return true;
   } catch (error) {
     showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`);
+    return false;
   } finally {
     busy = false;
     updateStatus();
@@ -1981,7 +2068,15 @@ async function reopenWithEncoding(encoding: string) {
 }
 
 async function closeTab(tab: EditorTab) {
-  if (tab.dirty && !(await confirmDiscard(interpolate(t(tab.untitled ? "confirmCloseTemp" : "confirmClose"), tab.name)))) return;
+  if (tab.dirty) {
+    const answer = await confirmCloseChanges(interpolate(t(tab.untitled ? "confirmCloseTemp" : "confirmClose"), tab.name));
+    if (answer === "cancel") return;
+    if (answer === "save") {
+      activateTab(tab.path);
+      const saved = await saveActive();
+      if (!saved || !tabs.includes(tab) || tab.dirty) return;
+    }
+  }
   const index = tabs.indexOf(tab);
   if (index < 0) return;
   if (tab.untitled) {
@@ -1997,6 +2092,8 @@ async function closeTab(tab: EditorTab) {
   if (activePath === tab.path) {
     activePath = tabs[Math.min(index, tabs.length - 1)]?.path ?? null;
     if (activePath) recentTabs = [activePath, ...recentTabs.filter((path) => path !== activePath)];
+    // 关闭当前文件时一并清掉属于它的“已保存/保存失败”提示条，避免残留在新标签或欢迎页上。
+    hideNotice();
     renderEditor();
   }
   renderTabs();
@@ -2004,7 +2101,7 @@ async function closeTab(tab: EditorTab) {
   queuePreferencesSave();
 }
 
-async function openWorkspace(path: string, singleFile = false) {
+async function openWorkspace(path: string, singleFile = false, revealSidebar = true) {
   const sequence = ++workspaceOpenSequence;
   const confirmedDrafts = new Map(tabs.filter((tab) => tab.dirty && !tab.untitled).map((tab) => [tab, tab.content]));
   if (confirmedDrafts.size && !(await confirmDiscard(t("confirmFolder")))) return false;
@@ -2049,7 +2146,8 @@ async function openWorkspace(path: string, singleFile = false) {
   fileIndexPromise = null;
   fileIndexGeneration += 1;
   fileIndexTruncated = false;
-  setSidebarVisible(true);
+  // 启动时恢复上次工作区保持面板缩回；只有用户主动打开/切换工作区时才自动展开。
+  if (revealSidebar) setSidebarVisible(true);
   hideNotice();
   renderTree();
   renderTabs();
@@ -2075,7 +2173,7 @@ async function restoreSavedSession(saved?: SavedSession) {
   }
   if (!session?.workspacePath) return;
   try {
-    const opened = await openWorkspace(session.workspacePath, Boolean(session.singleFile));
+    const opened = await openWorkspace(session.workspacePath, Boolean(session.singleFile), false);
     if (!opened || session.singleFile) return;
     for (const path of (Array.isArray(session.openFiles) ? session.openFiles : []).slice(0, 12)) {
       if (typeof path !== "string" || !path || path.startsWith("/") || path.split("/").includes("..")) continue;
@@ -2144,7 +2242,7 @@ async function chooseFolder() {
   if (selected.busy) return;
   try {
     if (selected.cancelled || !selected.path) {
-      if (element("folder-modal").hidden) { pendingUntitledSave = false; savingUntitled = null; }
+      if (element("folder-modal").hidden && !browsingCreateSave) cancelPendingFolderSave();
       return;
     }
     const opened = await openWorkspace(selected.path);
@@ -2153,8 +2251,7 @@ async function chooseFolder() {
       hideFolderModal();
       if (continueSave) continuePendingSave();
     } else if (element("folder-modal").hidden) {
-      pendingUntitledSave = false;
-      savingUntitled = null;
+      cancelPendingFolderSave();
     }
   } catch (error) {
     showFolderModal();
@@ -2217,6 +2314,13 @@ function hideFolderModal() {
   pendingUntitledSave = false;
 }
 
+function cancelPendingFolderSave() {
+  const tab = savingUntitled;
+  hideFolderModal();
+  savingUntitled = null;
+  if (tab) completeUntitledSave(tab, false);
+}
+
 async function submitFolder() {
   const path = element<HTMLInputElement>("folder-input").value.trim();
   const error = element("folder-error");
@@ -2270,7 +2374,11 @@ async function saveDropToDefaultFolder(tab: EditorTab) {
   for (const folder of candidates) {
     try {
       const opened = await openWorkspace(folder);
-      if (!opened) { savingUntitled = null; return; }
+      if (!opened) {
+        savingUntitled = null;
+        completeUntitledSave(tab, false);
+        return;
+      }
       if (tabs.includes(tab) && tab.untitled && tab.fromDrop) await saveDroppedIntoWorkspace(tab);
       return;
     } catch {
@@ -2298,15 +2406,21 @@ function uniqueRootName(name: string): string {
   return `${base}-${Date.now()}${extension}`;
 }
 
-async function saveDroppedIntoWorkspace(tab: EditorTab) {
+async function saveDroppedIntoWorkspace(tab: EditorTab): Promise<boolean> {
   const currentWorkspace = workspace;
-  if (!currentWorkspace || currentWorkspace.singleFile) return;
+  if (!currentWorkspace || currentWorkspace.singleFile) {
+    completeUntitledSave(tab, false);
+    return false;
+  }
   savingUntitled = tab;
   try {
     const result = await createWorkspaceTextFile(
       currentWorkspace, uniqueRootName(tab.name), tab.content
     );
-    if (workspace !== currentWorkspace || !tabs.includes(tab)) return;
+    if (workspace !== currentWorkspace || !tabs.includes(tab)) {
+      completeUntitledSave(tab, false);
+      return false;
+    }
     const oldPath = tab.path;
     tab.path = result.entry.path;
     tab.name = result.entry.name;
@@ -2325,8 +2439,12 @@ async function saveDroppedIntoWorkspace(tab: EditorTab) {
     await revealFile(result.entry.path);
     void deleteDraft(oldPath.slice("untitled:".length)).catch(() => {});
     showNotice(`${t("saved")}: ${result.entry.name} · ${currentWorkspace.path}`);
+    completeUntitledSave(tab, true);
+    return true;
   } catch (error) {
     showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`);
+    completeUntitledSave(tab, false);
+    return false;
   } finally {
     if (savingUntitled === tab) savingUntitled = null;
   }
@@ -2374,6 +2492,12 @@ function hideCreateModal() {
   savingUntitled = null;
 }
 
+function cancelCreateModal() {
+  const tab = savingUntitled;
+  hideCreateModal();
+  if (tab) completeUntitledSave(tab, false);
+}
+
 async function submitCreate() {
   const currentWorkspace = workspace;
   if (!currentWorkspace) return;
@@ -2394,7 +2518,10 @@ async function submitCreate() {
         content,
         tab?.wordImport ? draftId(tab) : undefined
       );
-    if (workspace !== currentWorkspace) return;
+    if (workspace !== currentWorkspace) {
+      if (tab) completeUntitledSave(tab, false);
+      return;
+    }
     hideCreateModal();
     if (tab && tabs.includes(tab)) {
       const oldPath = tab.path;
@@ -2420,6 +2547,9 @@ async function submitCreate() {
       renderEditor(true);
       try { await deleteDraft(oldPath.slice("untitled:".length)); }
       catch (error) { showNotice(`${t("draftDeleteFailed")}: ${String(error instanceof Error ? error.message : error)}`); }
+      completeUntitledSave(tab, true);
+    } else if (tab) {
+      completeUntitledSave(tab, false);
     }
     await refreshTree();
     await revealFile(result.entry.path);
@@ -2435,21 +2565,39 @@ async function submitCreate() {
   }
 }
 
-function confirmDiscard(message: string): Promise<boolean> {
+type ConfirmChoice = "cancel" | "discard" | "save";
+
+function confirmChoice(message: string, showSaveAndClose: boolean): Promise<ConfirmChoice> {
   const modal = element("confirm-modal");
+  const cancelButton = element<HTMLButtonElement>("confirm-cancel");
+  const discardButton = element<HTMLButtonElement>("confirm-discard");
+  const saveButton = element<HTMLButtonElement>("confirm-save-close");
+  element("confirm-modal-title").textContent = t(showSaveAndClose ? "saveBeforeCloseTitle" : "discardTitle");
   element("confirm-modal-message").textContent = message;
+  saveButton.hidden = !showSaveAndClose;
   modal.hidden = false;
-  element<HTMLButtonElement>("confirm-cancel").focus();
+  cancelButton.focus();
   return new Promise((resolve) => {
-    const finish = (answer: boolean) => {
+    const finish = (answer: ConfirmChoice) => {
       modal.hidden = true;
-      element<HTMLButtonElement>("confirm-discard").onclick = null;
-      element<HTMLButtonElement>("confirm-cancel").onclick = null;
+      saveButton.hidden = true;
+      saveButton.onclick = null;
+      discardButton.onclick = null;
+      cancelButton.onclick = null;
       resolve(answer);
     };
-    element<HTMLButtonElement>("confirm-discard").onclick = () => finish(true);
-    element<HTMLButtonElement>("confirm-cancel").onclick = () => finish(false);
+    saveButton.onclick = () => finish("save");
+    discardButton.onclick = () => finish("discard");
+    cancelButton.onclick = () => finish("cancel");
   });
+}
+
+function confirmDiscard(message: string): Promise<boolean> {
+  return confirmChoice(message, false).then((answer) => answer === "discard");
+}
+
+function confirmCloseChanges(message: string): Promise<ConfirmChoice> {
+  return confirmChoice(message, true);
 }
 
 function modifierLabel(): string {
@@ -3289,23 +3437,6 @@ function selectLanguage(id: LanguageId | "auto") {
   editor?.focus();
 }
 
-function setBottomPanelVisible(visible: boolean) {
-  element("bottom-panel").hidden = !visible;
-  element("toggle-bottom-panel").setAttribute("aria-pressed", String(visible));
-  element("editor-pane")?.classList.toggle("panel-open", visible);
-  if (visible) renderBottomPanel();
-}
-
-function renderBottomPanel() {
-  const content = element("output-lines");
-  for (const id of ["output", "terminal", "problems"] as const) {
-    const button = element(`${id}-tab`);
-    button.classList.toggle("active", bottomPanelTab === id);
-    button.setAttribute("aria-selected", String(bottomPanelTab === id));
-  }
-  content.textContent = bottomPanelTab === "output" ? t("outputReady") : t("panelReserved");
-}
-
 function renderMenu(name: MenuName) {
   const popover = element("menu-popover");
   popover.replaceChildren();
@@ -3321,7 +3452,7 @@ function renderMenu(name: MenuName) {
       { label: t("importWord"), action: importWord },
       { label: t("openFolder"), action: chooseFolder },
       { label: t("goToFile"), shortcut: mod + "P", action: () => showPalette("files"), enabled: Boolean(workspace) }],
-    [{ label: t("save"), shortcut: mod + "S", action: saveActive, enabled: Boolean(current) },
+    [{ label: t("save"), shortcut: mod + "S", action: () => { void saveActive(); }, enabled: Boolean(current) },
       { label: t("saveAs"), shortcut: mod + "⇧S", action: saveAs, enabled: Boolean(current) },
       { label: t("closeFile"), shortcut: mod + "W", action: () => { if (current) void closeTab(current); }, enabled: Boolean(current) }]
   ] : name === "edit" ? [
@@ -3332,7 +3463,6 @@ function renderMenu(name: MenuName) {
       { label: t("searchProject"), shortcut: mod === "⌘" ? "⌘⇧F" : "Ctrl+Shift+F", action: () => setProjectSearchMode(true), enabled: Boolean(workspace) }]
   ] : name === "view" ? [
     [{ label: t("toggleProjectPanel"), shortcut: mod + "B", action: () => setSidebarVisible(!sidebarVisible) },
-      { label: t("toggleBottomPanel"), shortcut: mod + "J", action: () => setBottomPanelVisible(element("bottom-panel").hidden) },
       { label: t("toggleTheme"), shortcut: mod + "K " + mod + "T", action: toggleTheme },
       { label: wordWrap ? t("disableWrap") : t("enableWrap"), shortcut: "Alt+Z", action: toggleWordWrap },
       { label: t("expandAllFolders"), action: () => expandFolders(), enabled: Boolean(workspace && !workspace.singleFile) },
@@ -3656,7 +3786,7 @@ function commandItems(): PaletteItem[] {
   }
   if (activeTab()) {
     items.push(
-      { label: t("save"), shortcut: mod + "S", action: saveActive },
+      { label: t("save"), shortcut: mod + "S", action: () => { void saveActive(); } },
       { label: t("saveAs"), shortcut: mod + "⇧S", action: saveAs },
       { label: t("findInFile"), shortcut: mod + "F", action: findInFile },
       { label: t("replaceInFile"), shortcut: mod === "⌘" ? "⌘⌥F" : "Ctrl+H", action: replaceInFile },
@@ -3668,7 +3798,6 @@ function commandItems(): PaletteItem[] {
   }
   if (isMarkdownTab(activeTab())) items.push({ label: t("previewMarkdown"), action: toggleMarkdownPreview });
   items.push({ label: wordWrap ? t("disableWrap") : t("enableWrap"), shortcut: "Alt+Z", action: toggleWordWrap });
-  items.push({ label: t("toggleBottomPanel"), shortcut: mod + "J", action: () => setBottomPanelVisible(element("bottom-panel").hidden) });
   return items;
 }
 
@@ -3849,11 +3978,6 @@ function wireEvents() {
   element("toggle-theme").onclick = toggleTheme;
   element("toggle-sidebar").onclick = () => setSidebarVisible(!sidebarVisible);
   element("drawer-backdrop").onclick = () => setSidebarVisible(false);
-  element("toggle-bottom-panel").onclick = () => setBottomPanelVisible(element("bottom-panel").hidden);
-  element("close-bottom-panel").onclick = () => setBottomPanelVisible(false);
-  element("output-tab").onclick = () => { bottomPanelTab = "output"; renderBottomPanel(); };
-  element("terminal-tab").onclick = () => { bottomPanelTab = "terminal"; renderBottomPanel(); };
-  element("problems-tab").onclick = () => { bottomPanelTab = "problems"; renderBottomPanel(); };
   element("file-type").onclick = () => showPalette("languages");
   element("file-encoding").onclick = () => showPalette("encodings");
   element("editor-font").onclick = () => showPalette("fonts");
@@ -3908,13 +4032,6 @@ function wireEvents() {
 
   const diagLog = (message: string) => {
     try { console.log(`[column] ${message}`); } catch { /* ignore */ }
-    const panel = document.getElementById("output-lines");
-    if (panel) {
-      const line = document.createElement("div");
-      line.textContent = `[column] ${new Date().toLocaleTimeString()} ${message}`;
-      panel.append(line);
-      while (panel.childElementCount > 200) panel.firstElementChild?.remove();
-    }
   };
 
   const columnGestureActive = (event: MouseEvent): boolean =>
@@ -4050,19 +4167,24 @@ function wireEvents() {
       void choosePaletteItem(paletteSelection);
     }
   };
-  element("folder-cancel").onclick = hideFolderModal;
+  element("folder-cancel").onclick = cancelPendingFolderSave;
   element("folder-browse").onclick = () => { void chooseFolder(); };
   element("folder-confirm").onclick = () => { void submitFolder(); };
   element<HTMLInputElement>("folder-input").onkeydown = (event) => {
     if (event.key === "Enter") { event.preventDefault(); void submitFolder(); }
   };
-  element("create-cancel").onclick = hideCreateModal;
+  element("create-cancel").onclick = cancelCreateModal;
   element("create-browse").onclick = async () => {
     const tab = savingUntitled;
     if (!tab || nativePickerOpen) return;
     element("create-modal").hidden = true;
     pendingUntitledSave = true;
-    await chooseFolder();
+    browsingCreateSave = true;
+    try {
+      await chooseFolder();
+    } finally {
+      browsingCreateSave = false;
+    }
     if (element("folder-modal").hidden && workspace && !workspace.singleFile && tabs.includes(tab) && tab.untitled) showCreateModal("file", "saveAs", tab);
   };
   element("create-confirm").onclick = () => { void submitCreate(); };
@@ -4110,7 +4232,6 @@ function wireEvents() {
       if (!element("create-modal").hidden) { event.preventDefault(); hideCreateModal(); return; }
       if (!element("confirm-modal").hidden) { event.preventDefault(); element<HTMLButtonElement>("confirm-cancel").click(); return; }
       if (!element("release-notes-modal").hidden) { event.preventDefault(); hideReleaseNotes(); return; }
-      if (sidebarVisible) { event.preventDefault(); setSidebarVisible(false); return; }
       if (projectSearchMode && document.activeElement === element("project-search-input")) { event.preventDefault(); setProjectSearchMode(false); return; }
     }
     if (!element("release-notes-modal").hidden) {
@@ -4370,9 +4491,12 @@ async function readTransferFile(file: TransferFile): Promise<{ text: string; bin
 }
 
 /* 宿主拖放不给原路径；macOS 上拖拽源一般就是 Finder 选中项，按文件名反查回原路径 */
-async function dropSourcePaths(): Promise<DropSource[]> {
+async function dropSourcePaths(filter: { name?: string; size?: number } = {}): Promise<DropSource[]> {
   try {
-    const result = await invoke<{ paths?: DropSource[] }>("drop/sources", {});
+    const params: Record<string, unknown> = {};
+    if (filter.name) params.name = filter.name;
+    if (filter.size && filter.size > 0) params.size = filter.size;
+    const result = await invoke<{ paths?: DropSource[] }>("drop/sources", params);
     return Array.isArray(result?.paths) ? result.paths.filter((item) => item && typeof item.path === "string") : [];
   } catch {
     return [];
@@ -4390,11 +4514,11 @@ function matchDropSource(name: string, size: number, sources: DropSource[]): str
 interface DropSource { path: string; name: string; size: number }
 
 async function handleTransferDrops(files: TransferFile[]) {
-  const sources = await dropSourcePaths();
   for (const file of files) {
     const name = file.name || "untitled";
-    if ((file.size ?? 0) > MAX_DROP_BYTES) {
-      showNotice(t("dropTooLarge").replace("{size}", formatBytes(file.size ?? 0)));
+    const size = file.size ?? 0;
+    if (size > MAX_DROP_BYTES) {
+      showNotice(t("dropTooLarge").replace("{size}", formatBytes(size)));
       continue;
     }
     try {
@@ -4403,7 +4527,8 @@ async function handleTransferDrops(files: TransferFile[]) {
         showNotice(`${t("dropOpenFailed")}: ${name} — ${t("dropBinary")}`);
         continue;
       }
-      openTextAsTab(name, text, true, matchDropSource(name, file.size ?? 0, sources));
+      const sources = await dropSourcePaths({ name, size });
+      openTextAsTab(name, text, true, matchDropSource(name, size, sources), size);
     } catch (error) {
       const message = String(error instanceof Error ? error.message : error);
       if (message === "too-large") showNotice(t("dropTooLarge").replace("{size}", formatBytes(file.size ?? 0)));
@@ -4412,12 +4537,12 @@ async function handleTransferDrops(files: TransferFile[]) {
   }
 }
 
-function openTextAsTab(name: string, content: string, fromDrop = false, sourcePath = "") {
+function openTextAsTab(name: string, content: string, fromDrop = false, sourcePath = "", sourceSize = 0) {
   const languageId = detectLanguage(name, content);
   const tab: EditorTab = {
     name, path: `untitled:${newDraftId()}`, content, savedContent: content, revision: "",
     dirty: false, selection: 0, scrollTop: 0, untitled: true, fromDrop,
-    sourcePath: sourcePath || undefined, languageId,
+    sourcePath: sourcePath || undefined, sourceSize: sourceSize > 0 ? sourceSize : undefined, languageId,
     languageAuto: languageId === "plain", draftPersisted: false, draftError: false
   };
   tabs.push(tab);
@@ -4448,7 +4573,7 @@ async function openDroppedFile(file: File) {
       showNotice(`${t("dropOpenFailed")}: ${file.name} — ${t("dropBinary")}`);
       return;
     }
-    openTextAsTab(file.name, text, true);
+    openTextAsTab(file.name, text, true, "", file.size);
   } catch (error) {
     showNotice(`${t("dropOpenFailed")}: ${file.name} — ${String(error instanceof Error ? error.message : error)}`);
   }

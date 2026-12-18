@@ -129,7 +129,7 @@ func (p *plugin) Handle(_ dbxpluginsdk.RequestContext, method string, params jso
 	case "folder/default":
 		return defaultSaveFolder()
 	case "drop/sources":
-		return droppedSourcePaths()
+		return droppedSourcePaths(params)
 	case "file/save":
 		return saveFileAt(params)
 	case "file/saveStart":
@@ -333,17 +333,77 @@ var dropAllowlist = struct {
 	paths map[string]dropStamp
 }{paths: map[string]dropStamp{}}
 
-/*
-DBX 拖放 API 只给只读句柄，不暴露原始路径。macOS 上拖拽源通常就是 Finder 的当前选中项，
+type dropSourceEntry struct {
+	Path    string `json:"path"`
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	MtimeMs int64  `json:"mtimeMs"`
+}
 
-	这里用 AppleScript 取回选中项的 POSIX 路径，连同大小与修改时间一起返回，供前端按名称 + 大小匹配，
-	同时登记进写回白名单。取不到（未授权 / 非 Finder 拖拽 / 非 macOS）时返回空列表，前端自动降级。
+type dropSourcesRequest struct {
+	Name string `json:"name,omitempty"`
+	Size int64  `json:"size,omitempty"`
+}
+
+/*
+DBX 拖放 API 只给只读句柄，不暴露原始路径。macOS 上先读取 Finder 当前选中项；
+首次拖放时选中状态可能尚未更新，因此前端在保存前可带上文件名和大小再次查询。
+若 Finder 没有给出唯一匹配，再用 Spotlight 按文件名 + 大小反查，避免在当前目录生成副本。
 */
-func droppedSourcePaths() (any, *dbxpluginsdk.PluginError) {
-	empty := map[string]any{"paths": []any{}}
+func droppedSourcePaths(rawParams json.RawMessage) (any, *dbxpluginsdk.PluginError) {
+	empty := map[string]any{"paths": []dropSourceEntry{}}
 	if runtime.GOOS != "darwin" {
 		return empty, nil
 	}
+	var request dropSourcesRequest
+	if len(rawParams) > 0 {
+		_ = json.Unmarshal(rawParams, &request)
+	}
+
+	entries := []dropSourceEntry{}
+	seen := map[string]bool{}
+	addEntry := func(target string) {
+		target = filepath.Clean(strings.TrimSpace(target))
+		if target == "" || target == "." || !filepath.IsAbs(target) {
+			return
+		}
+		key := filepath.ToSlash(target)
+		if seen[key] {
+			return
+		}
+		info, statErr := os.Stat(target)
+		if statErr != nil || !info.Mode().IsRegular() {
+			return
+		}
+		seen[key] = true
+		entries = append(entries, dropSourceEntry{
+			Path: key, Name: info.Name(), Size: info.Size(), MtimeMs: info.ModTime().UnixMilli(),
+		})
+	}
+
+	for _, target := range finderSelectedPaths() {
+		addEntry(target)
+	}
+	if request.Name != "" && !dropEntriesContain(entries, request.Name, request.Size) {
+		if hit := selectUniqueSizedDropSource(request.Name, request.Size, spotlightNamePaths(request.Name)); hit != nil {
+			addEntry(hit.Path)
+		}
+	}
+
+	stamps := make(map[string]dropStamp, len(entries))
+	for _, entry := range entries {
+		target := filepath.Clean(entry.Path)
+		if info, err := os.Stat(target); err == nil {
+			stamps[entry.Path] = dropStamp{size: info.Size(), modTime: info.ModTime().UnixNano()}
+		}
+	}
+	dropAllowlist.Lock()
+	dropAllowlist.paths = stamps
+	dropAllowlist.Unlock()
+	return map[string]any{"paths": entries}, nil
+}
+
+func finderSelectedPaths() []string {
 	script := strings.Join([]string{
 		`tell application "Finder"`,
 		`set output to ""`,
@@ -355,30 +415,64 @@ func droppedSourcePaths() (any, *dbxpluginsdk.PluginError) {
 	}, "\n")
 	output, err := exec.Command("/usr/bin/osascript", "-e", script).Output()
 	if err != nil {
-		return empty, nil
+		return nil
 	}
-	entries := []map[string]any{}
-	stamps := map[string]dropStamp{}
-	for _, line := range strings.Split(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	return strings.Split(string(output), "\n")
+}
+
+func spotlightNamePaths(name string) []string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	output, err := exec.Command("/usr/bin/mdfind", "-name", name).Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Split(string(output), "\n")
+}
+
+func dropEntriesContain(entries []dropSourceEntry, name string, size int64) bool {
+	for _, entry := range entries {
+		if entry.Name == name && (size <= 0 || entry.Size == size) {
+			return true
 		}
-		target := filepath.Clean(line)
-		info, statErr := os.Stat(target)
-		if statErr != nil || !info.Mode().IsRegular() {
+	}
+	return false
+}
+
+/*
+同名文件可能分布在多个目录。只有大小也唯一匹配时才允许自动写回；
+同名同大小出现多份时保持歧义，交给 Finder 选中项或用户另存为确认，避免写错文件。
+*/
+func selectUniqueSizedDropSource(name string, size int64, paths []string) *dropSourceEntry {
+	matches := []dropSourceEntry{}
+	seen := map[string]bool{}
+	for _, rawPath := range paths {
+		target := filepath.Clean(strings.TrimSpace(rawPath))
+		if target == "" || target == "." || !filepath.IsAbs(target) {
 			continue
 		}
 		key := filepath.ToSlash(target)
-		entries = append(entries, map[string]any{
-			"path": key, "name": info.Name(), "size": info.Size(), "mtimeMs": info.ModTime().UnixMilli(),
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		info, err := os.Stat(target)
+		if err != nil || !info.Mode().IsRegular() || info.Name() != name {
+			continue
+		}
+		if size > 0 && info.Size() != size {
+			continue
+		}
+		matches = append(matches, dropSourceEntry{
+			Path: key, Name: info.Name(), Size: info.Size(), MtimeMs: info.ModTime().UnixMilli(),
 		})
-		stamps[key] = dropStamp{size: info.Size(), modTime: info.ModTime().UnixNano()}
 	}
-	dropAllowlist.Lock()
-	dropAllowlist.paths = stamps
-	dropAllowlist.Unlock()
-	return map[string]any{"paths": entries}, nil
+	if len(matches) != 1 {
+		return nil
+	}
+	return &matches[0]
 }
 
 type fileSaveRequest struct {
@@ -951,7 +1045,7 @@ func internalError(err error) *dbxpluginsdk.PluginError {
 }
 
 func main() {
-	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.6", Capabilities: []string{}}
+	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.7", Capabilities: []string{}}
 	store, err := newDraftStore()
 	if err != nil {
 		log.Fatal(err)
