@@ -40,6 +40,7 @@ type plugin struct {
 	drafts     *draftStore
 	reads      map[string]readSession
 	writes     map[string]*writeSession
+	fileWrites map[string]*fileWriteSession
 	pickerOpen bool
 }
 
@@ -55,6 +56,27 @@ type saveRequest struct {
 	Content          string `json:"content"`
 	ExpectedRevision string `json:"expectedRevision"`
 	Encoding         string `json:"encoding,omitempty"`
+}
+
+type fileWriteStartRequest struct {
+	Path             string `json:"path"`
+	ExpectedRevision string `json:"expectedRevision"`
+}
+
+type fileWriteChunkRequest struct {
+	SaveID  string `json:"saveId"`
+	Content string `json:"content"`
+}
+
+type fileWriteCommitRequest struct {
+	SaveID string `json:"saveId"`
+}
+
+type fileWriteSession struct {
+	path             string
+	expectedRevision string
+	content          []byte
+	expires          time.Time
 }
 
 type createRequest struct {
@@ -110,6 +132,12 @@ func (p *plugin) Handle(_ dbxpluginsdk.RequestContext, method string, params jso
 		return droppedSourcePaths()
 	case "file/save":
 		return saveFileAt(params)
+	case "file/saveStart":
+		return p.fileSaveStart(params)
+	case "file/saveChunk":
+		return p.fileSaveChunk(params)
+	case "file/saveCommit":
+		return p.fileSaveCommit(params)
 	case "workspace/openFile":
 		var request workspaceRequest
 		if err := json.Unmarshal(params, &request); err != nil {
@@ -273,8 +301,11 @@ func pickFile() (any, *dbxpluginsdk.PluginError) {
 	return nativePicker("file")
 }
 
-/* 拖拽 / 粘贴打开的文件没有磁盘路径，未打开项目时提供一个固定目录，
-   让 ⌘S 可以静默保存而不弹任何对话框。 */
+/*
+拖拽 / 粘贴打开的文件没有磁盘路径，未打开项目时提供一个固定目录，
+
+	让 ⌘S 可以静默保存而不弹任何对话框。
+*/
 func defaultSaveFolder() (any, *dbxpluginsdk.PluginError) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -287,8 +318,11 @@ func defaultSaveFolder() (any, *dbxpluginsdk.PluginError) {
 	return map[string]string{"path": filepath.ToSlash(dir)}, nil
 }
 
-/* 拖入文件的写回白名单：只有刚刚由 drop/sources 取回、且大小与修改时间未被改动的文件才允许写。
-   进程重启后清空，前端重新拖入才会再次登记。 */
+/*
+拖入文件的写回白名单：只有刚刚由 drop/sources 取回、且大小与修改时间未被改动的文件才允许写。
+
+	进程重启后清空，前端重新拖入才会再次登记。
+*/
 type dropStamp struct {
 	size    int64
 	modTime int64
@@ -299,9 +333,12 @@ var dropAllowlist = struct {
 	paths map[string]dropStamp
 }{paths: map[string]dropStamp{}}
 
-/* DBX 拖放 API 只给只读句柄，不暴露原始路径。macOS 上拖拽源通常就是 Finder 的当前选中项，
-   这里用 AppleScript 取回选中项的 POSIX 路径，连同大小与修改时间一起返回，供前端按名称 + 大小匹配，
-   同时登记进写回白名单。取不到（未授权 / 非 Finder 拖拽 / 非 macOS）时返回空列表，前端自动降级。 */
+/*
+DBX 拖放 API 只给只读句柄，不暴露原始路径。macOS 上拖拽源通常就是 Finder 的当前选中项，
+
+	这里用 AppleScript 取回选中项的 POSIX 路径，连同大小与修改时间一起返回，供前端按名称 + 大小匹配，
+	同时登记进写回白名单。取不到（未授权 / 非 Finder 拖拽 / 非 macOS）时返回空列表，前端自动降级。
+*/
 func droppedSourcePaths() (any, *dbxpluginsdk.PluginError) {
 	empty := map[string]any{"paths": []any{}}
 	if runtime.GOOS != "darwin" {
@@ -350,27 +387,42 @@ type fileSaveRequest struct {
 	ExpectedRevision string `json:"expectedRevision,omitempty"`
 }
 
-/* 直接写回拖入文件的原路径。只接受刚由 drop/sources 登记的文件（不接受任意绝对路径）；
-   首次保存用大小 + 修改时间校验，之后用文件修订值校验，避免覆盖别人改过的内容。 */
+/*
+直接写回拖入文件的原路径。只接受刚由 drop/sources 登记的文件（不接受任意绝对路径）；
+
+	首次保存用大小 + 修改时间校验，之后用文件修订值校验，避免覆盖别人改过的内容。
+*/
 func saveFileAt(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
 	var request fileSaveRequest
 	if err := json.Unmarshal(params, &request); err != nil {
 		return nil, invalidRequest("Invalid save request")
 	}
-	if request.Path == "" || strings.ContainsRune(request.Path, 0) || !filepath.IsAbs(request.Path) {
-		return nil, invalidRequest("Invalid file path")
+	target, key, pluginErr := droppedWriteTarget(request.Path)
+	if pluginErr != nil {
+		return nil, pluginErr
 	}
 	if len(request.Content) > maxFileBytes || !utf8.ValidString(request.Content) || strings.ContainsRune(request.Content, 0) {
 		return nil, invalidRequest("Invalid file contents")
 	}
-	target := filepath.Clean(request.Path)
+	return writeDroppedFile(target, key, []byte(request.Content), request.ExpectedRevision)
+}
+
+func droppedWriteTarget(rawPath string) (string, string, *dbxpluginsdk.PluginError) {
+	if rawPath == "" || strings.ContainsRune(rawPath, 0) || !filepath.IsAbs(rawPath) {
+		return "", "", invalidRequest("Invalid file path")
+	}
+	target := filepath.Clean(rawPath)
 	key := filepath.ToSlash(target)
 	dropAllowlist.Lock()
-	stamp, allowed := dropAllowlist.paths[key]
+	_, allowed := dropAllowlist.paths[key]
 	dropAllowlist.Unlock()
 	if !allowed {
-		return nil, invalidRequest("File was not opened from a drag & drop")
+		return "", "", invalidRequest("File was not opened from a drag & drop")
 	}
+	return target, key, nil
+}
+
+func writeDroppedFile(target, key string, content []byte, expectedRevision string) (any, *dbxpluginsdk.PluginError) {
 	info, err := os.Stat(target)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, invalidRequest("File is no longer available")
@@ -379,14 +431,19 @@ func saveFileAt(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
 	if err != nil {
 		return nil, internalError(err)
 	}
-	if request.ExpectedRevision != "" {
-		if revision(current) != request.ExpectedRevision {
+	if expectedRevision != "" {
+		if revision(current) != expectedRevision {
 			return nil, invalidRequest("File changed on disk since it was opened")
 		}
-	} else if info.Size() != stamp.size || info.ModTime().UnixNano() != stamp.modTime {
-		return nil, invalidRequest("File changed on disk since it was opened")
+	} else {
+		dropAllowlist.Lock()
+		stamp, allowed := dropAllowlist.paths[key]
+		dropAllowlist.Unlock()
+		if !allowed || info.Size() != stamp.size || info.ModTime().UnixNano() != stamp.modTime {
+			return nil, invalidRequest("File changed on disk since it was opened")
+		}
 	}
-	if err := os.WriteFile(target, []byte(request.Content), info.Mode().Perm()); err != nil {
+	if err := writeFileAtomic(target, content, info.Mode().Perm()); err != nil {
 		return nil, internalError(err)
 	}
 	if updated, statErr := os.Stat(target); statErr == nil {
@@ -394,7 +451,129 @@ func saveFileAt(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
 		dropAllowlist.paths[key] = dropStamp{size: updated.Size(), modTime: updated.ModTime().UnixNano()}
 		dropAllowlist.Unlock()
 	}
-	return map[string]any{"revision": revision([]byte(request.Content)), "path": key}, nil
+	return map[string]any{"revision": revision(content), "path": key}, nil
+}
+
+func writeFileAtomic(target string, content []byte, perm os.FileMode) error {
+	dir := filepath.Dir(target)
+	temp, err := os.CreateTemp(dir, ".notepad-save-*")
+	if err != nil {
+		return err
+	}
+	tempName := temp.Name()
+	defer os.Remove(tempName)
+	if err := temp.Chmod(perm); err != nil {
+		temp.Close()
+		return err
+	}
+	if _, err := temp.Write(content); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempName, target)
+}
+
+func (p *plugin) fileSaveStart(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
+	var request fileWriteStartRequest
+	if err := json.Unmarshal(params, &request); err != nil {
+		return nil, invalidRequest("Invalid save request")
+	}
+	target, _, pluginErr := droppedWriteTarget(request.Path)
+	if pluginErr != nil {
+		return nil, pluginErr
+	}
+	if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
+		return nil, invalidRequest("File is no longer available")
+	}
+	saveID, err := newToken()
+	if err != nil {
+		return nil, internalError(err)
+	}
+	p.mu.Lock()
+	if p.fileWrites == nil {
+		p.fileWrites = make(map[string]*fileWriteSession)
+	}
+	now := time.Now()
+	for id, session := range p.fileWrites {
+		if now.After(session.expires) {
+			delete(p.fileWrites, id)
+		}
+	}
+	if len(p.fileWrites) >= 4 {
+		p.mu.Unlock()
+		return nil, invalidRequest("Another file save is still in progress")
+	}
+	p.fileWrites[saveID] = &fileWriteSession{
+		path:             target,
+		expectedRevision: request.ExpectedRevision,
+		expires:          now.Add(5 * time.Minute),
+	}
+	p.mu.Unlock()
+	return map[string]string{"saveId": saveID}, nil
+}
+
+func (p *plugin) fileSaveChunk(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
+	var request fileWriteChunkRequest
+	if err := json.Unmarshal(params, &request); err != nil || request.SaveID == "" {
+		return nil, invalidRequest("Invalid save chunk")
+	}
+	if len(request.Content) > chunkTextBytes {
+		return nil, invalidRequest("Save chunk is too large")
+	}
+	p.mu.Lock()
+	session, ok := p.fileWrites[request.SaveID]
+	if !ok {
+		p.mu.Unlock()
+		return nil, invalidRequest("Save session expired")
+	}
+	if time.Now().After(session.expires) {
+		delete(p.fileWrites, request.SaveID)
+		p.mu.Unlock()
+		return nil, invalidRequest("Save session expired")
+	}
+	if len(session.content)+len(request.Content) > maxFileBytes {
+		delete(p.fileWrites, request.SaveID)
+		p.mu.Unlock()
+		return nil, invalidRequest("Invalid file contents")
+	}
+	session.content = append(session.content, request.Content...)
+	session.expires = time.Now().Add(5 * time.Minute)
+	p.mu.Unlock()
+	return map[string]bool{"ok": true}, nil
+}
+
+func (p *plugin) fileSaveCommit(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
+	var request fileWriteCommitRequest
+	if err := json.Unmarshal(params, &request); err != nil || request.SaveID == "" {
+		return nil, invalidRequest("Invalid save commit")
+	}
+	p.mu.Lock()
+	session, ok := p.fileWrites[request.SaveID]
+	if !ok {
+		p.mu.Unlock()
+		return nil, invalidRequest("Save session expired")
+	}
+	delete(p.fileWrites, request.SaveID)
+	p.mu.Unlock()
+
+	if time.Now().After(session.expires) {
+		return nil, invalidRequest("Save session expired")
+	}
+	target, key, pluginErr := droppedWriteTarget(session.path)
+	if pluginErr != nil {
+		return nil, pluginErr
+	}
+	if len(session.content) > maxFileBytes || !utf8.Valid(session.content) || bytes.IndexByte(session.content, 0) >= 0 {
+		return nil, invalidRequest("Invalid file contents")
+	}
+	return writeDroppedFile(target, key, session.content, session.expectedRevision)
 }
 
 func pickerCommand(platform, kind string) (string, []string, error) {
@@ -772,7 +951,7 @@ func internalError(err error) *dbxpluginsdk.PluginError {
 }
 
 func main() {
-	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.5", Capabilities: []string{}}
+	metadata := dbxpluginsdk.Metadata{ID: "io.dbx.notepad", Version: "0.10.6", Capabilities: []string{}}
 	store, err := newDraftStore()
 	if err != nil {
 		log.Fatal(err)

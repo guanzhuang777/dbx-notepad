@@ -108,6 +108,7 @@ interface EditorTab {
   preview?: boolean;
   draftPersisted?: boolean;
   draftError?: boolean;
+  draftSkipped?: boolean;
 }
 
 interface DraftRecord {
@@ -239,6 +240,7 @@ const strings = {
     newTemporaryFile: "New temporary file",
     draftSaved: "Temporary note saved locally",
     draftSaving: "Saving temporary note…",
+    draftSkippedLarge: "Large file: temporary snapshot skipped",
     draftSaveFailed: "Could not save temporary note",
     draftDeleteFailed: "Could not remove temporary note",
     draftRestoreFailed: "Could not restore temporary notes",
@@ -390,6 +392,7 @@ const strings = {
     newTemporaryFile: "新建临时文件",
     draftSaved: "临时随笔已存本机",
     draftSaving: "正在保存临时随笔…",
+    draftSkippedLarge: "大文件已跳过临时快照",
     draftSaveFailed: "临时随笔保存失败",
     draftDeleteFailed: "无法删除临时随笔",
     draftRestoreFailed: "无法恢复临时随笔",
@@ -515,6 +518,7 @@ let recentTabs: string[] = [];
 let tabCycleOrder: string[] | null = null;
 let tabCycleIndex = 0;
 const draftQueues = new Map<string, DraftQueue>();
+const draftByteLengthCache = new WeakMap<EditorTab, { content: string; bytes: number }>();
 let draftErrorShown = false;
 let preferenceWrite: Promise<void> = Promise.resolve();
 const wrapCompartment = new Compartment();
@@ -1155,10 +1159,30 @@ function pumpDraft(id: string, queue: DraftQueue) {
   });
 }
 
+function draftSnapshotTooLarge(tab: EditorTab): boolean {
+  // Every UTF-16 code unit expands to at most 3 UTF-8 bytes; short strings cannot cross the limit.
+  if (tab.content.length <= Math.floor(CHUNK_SAVE_THRESHOLD_BYTES / 3)) return false;
+  const cached = draftByteLengthCache.get(tab);
+  if (cached?.content === tab.content) return cached.bytes > CHUNK_SAVE_THRESHOLD_BYTES;
+  const bytes = utf8ByteLength(tab.content);
+  draftByteLengthCache.set(tab, { content: tab.content, bytes });
+  return bytes > CHUNK_SAVE_THRESHOLD_BYTES;
+}
+
 function queueDraftSave(tab: EditorTab) {
   if (!tab.untitled || !tabs.includes(tab) || !bridge) return;
-  tab.draftPersisted = false;
   tab.draftError = false;
+  // 超大文本不进入单条 draft/save bridge 请求；拖入的原文件仍在磁盘上，可重新拖入或直接 ⌘S 写回。
+  if (draftSnapshotTooLarge(tab)) {
+    tab.draftPersisted = false;
+    tab.draftSkipped = true;
+    const queue = draftQueues.get(draftId(tab));
+    if (queue) queue.latest = null;
+    if (tab === activeTab()) updateStatus();
+    return;
+  }
+  tab.draftSkipped = false;
+  tab.draftPersisted = false;
   const id = draftId(tab);
   let queue = draftQueues.get(id);
   if (!queue) {
@@ -1244,7 +1268,7 @@ function updateStatus() {
   const tab = activeTab();
   const status = element("save-state");
   status.textContent = tab?.gitDiff ? (locale === "zh" ? (tab.gitDiff.ai ? "AI 修改 · 只读" : "Git 差异 · 只读") : (tab.gitDiff.ai ? "AI changes · Read only" : "Git diff · Read only")) : busy ? t("saving") : tab?.untitled ?
-    (tab.draftError ? t("draftSaveFailed") : tab.draftPersisted ? t("draftSaved") : t("draftSaving")) :
+    (tab.draftError ? t("draftSaveFailed") : tab.draftSkipped ? t("draftSkippedLarge") : tab.draftPersisted ? t("draftSaved") : t("draftSaving")) :
     tab ? (tab.dirty ? t("unsaved") : t("saved")) : t("ready");
   element("file-type").textContent = tab ? languageLabel(tab.languageId) : t("plainText");
   element<HTMLButtonElement>("file-type").disabled = !tab || Boolean(tab.gitDiff);
@@ -1721,19 +1745,54 @@ async function readDocument(currentWorkspace: Workspace, path: string, encoding 
   }
 }
 
-async function saveDocument(currentWorkspace: Workspace, tab: EditorTab, content: string): Promise<{ revision: string }> {
-  const params = { workspaceId: currentWorkspace.workspaceId, path: tab.path, expectedRevision: tab.revision, encoding: tab.encoding ?? "" };
-  if (new TextEncoder().encode(content).length <= 512 * 1024) {
+const CHUNK_SAVE_THRESHOLD_BYTES = 512 * 1024;
+const SAVE_CHUNK_CHARS = 65536;
+
+function utf8ByteLength(content: string): number {
+  return new TextEncoder().encode(content).length;
+}
+
+async function saveWorkspaceContent(
+  currentWorkspace: Workspace,
+  path: string,
+  revision: string,
+  encoding: string,
+  content: string
+): Promise<{ revision: string }> {
+  const params = { workspaceId: currentWorkspace.workspaceId, path, expectedRevision: revision, encoding };
+  if (utf8ByteLength(content) <= CHUNK_SAVE_THRESHOLD_BYTES) {
     return invoke<{ revision: string }>("workspace/save", { ...params, content }, 120000);
   }
   const { saveId } = await invoke<{ saveId: string }>("workspace/saveStart", params, 120000);
   for (let offset = 0; offset < content.length;) {
-    let end = Math.min(offset + 65536, content.length);
+    let end = Math.min(offset + SAVE_CHUNK_CHARS, content.length);
     if (end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1])) end--;
     await invoke("workspace/saveChunk", { workspaceId: currentWorkspace.workspaceId, saveId, content: content.slice(offset, end) }, 120000);
     offset = end;
   }
   return invoke<{ revision: string }>("workspace/saveCommit", { workspaceId: currentWorkspace.workspaceId, saveId }, 120000);
+}
+
+async function saveDocument(currentWorkspace: Workspace, tab: EditorTab, content: string): Promise<{ revision: string }> {
+  return saveWorkspaceContent(currentWorkspace, tab.path, tab.revision, tab.encoding ?? "", content);
+}
+
+async function createWorkspaceTextFile(
+  currentWorkspace: Workspace,
+  path: string,
+  content: string,
+  draftId?: string
+): Promise<{ entry: Entry; revision: string; content?: string }> {
+  if (draftId || utf8ByteLength(content) <= CHUNK_SAVE_THRESHOLD_BYTES) {
+    return invoke<{ entry: Entry; revision: string; content?: string }>("workspace/create", {
+      workspaceId: currentWorkspace.workspaceId, path, kind: "file", content, draftId
+    });
+  }
+  const created = await invoke<{ entry: Entry; revision: string }>("workspace/create", {
+    workspaceId: currentWorkspace.workspaceId, path, kind: "file", content: ""
+  });
+  const saved = await saveWorkspaceContent(currentWorkspace, created.entry.path, created.revision, "utf-8", content);
+  return { entry: created.entry, revision: saved.revision };
 }
 
 async function openFile(node: Entry, encoding = "") {
@@ -1799,6 +1858,24 @@ async function saveActive() {
   }
 }
 
+async function saveSourceFileContent(target: string, revision: string, content: string): Promise<{ revision: string; path?: string }> {
+  if (utf8ByteLength(content) <= CHUNK_SAVE_THRESHOLD_BYTES) {
+    return invoke<{ revision: string; path?: string }>("file/save", {
+      path: target, content, expectedRevision: revision
+    }, 120000);
+  }
+  const { saveId } = await invoke<{ saveId: string }>("file/saveStart", {
+    path: target, expectedRevision: revision
+  }, 120000);
+  for (let offset = 0; offset < content.length;) {
+    let end = Math.min(offset + SAVE_CHUNK_CHARS, content.length);
+    if (end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1])) end--;
+    await invoke("file/saveChunk", { saveId, content: content.slice(offset, end) }, 120000);
+    offset = end;
+  }
+  return invoke<{ revision: string; path?: string }>("file/saveCommit", { saveId }, 120000);
+}
+
 /* 已知拖入文件的原路径时，⌘S 直接覆盖原文件，不再产生副本 */
 async function saveToSourcePath(tab: EditorTab) {
   const target = tab.sourcePath;
@@ -1807,15 +1884,23 @@ async function saveToSourcePath(tab: EditorTab) {
   busy = true;
   updateStatus();
   try {
-    const result = await invoke<{ revision: string }>("file/save", {
-      path: target, content: snapshot, expectedRevision: tab.revision
-    }, 120000);
+    let result: { revision: string; path?: string };
+    try {
+      result = await saveSourceFileContent(target, tab.revision, snapshot);
+    } catch (firstError) {
+      const message = String(firstError instanceof Error ? firstError.message : firstError);
+      if (!/not opened from a drag|File was not opened/i.test(message)) throw firstError;
+      // Sidecar 重启会清空内存白名单；若 Finder 仍选中该文件，重新登记后重试一次。
+      const sources = await dropSourcePaths();
+      if (!sources.some((item) => item.path === target)) throw firstError;
+      result = await saveSourceFileContent(target, tab.revision, snapshot);
+    }
     tab.revision = result.revision;
     tab.savedContent = snapshot;
     tab.dirty = tab.content !== snapshot;
     renderTabs();
     hideNotice();
-    showNotice(`${t("saved")}: ${target}`);
+    showNotice(`${t("saved")}: ${result.path ?? target}`);
   } catch (error) {
     showNotice(`${t("saveFailed")}: ${error instanceof Error ? error.message : error}`);
   } finally {
@@ -2218,9 +2303,9 @@ async function saveDroppedIntoWorkspace(tab: EditorTab) {
   if (!currentWorkspace || currentWorkspace.singleFile) return;
   savingUntitled = tab;
   try {
-    const result = await invoke<{ entry: Entry; revision: string; content?: string }>("workspace/create", {
-      workspaceId: currentWorkspace.workspaceId, path: uniqueRootName(tab.name), kind: "file", content: tab.content
-    });
+    const result = await createWorkspaceTextFile(
+      currentWorkspace, uniqueRootName(tab.name), tab.content
+    );
     if (workspace !== currentWorkspace || !tabs.includes(tab)) return;
     const oldPath = tab.path;
     tab.path = result.entry.path;
@@ -2230,6 +2315,7 @@ async function saveDroppedIntoWorkspace(tab: EditorTab) {
     tab.dirty = false;
     tab.untitled = false;
     tab.fromDrop = false;
+    tab.sourcePath = undefined;
     if (tab.languageAuto) tab.languageId = detectLanguage(tab.name, tab.content);
     recentTabs = recentTabs.map((item) => item === oldPath ? tab.path : item);
     if (activePath === oldPath) activePath = tab.path;
@@ -2298,10 +2384,16 @@ async function submitCreate() {
   const content = tab?.content ?? "";
   button.disabled = true;
   try {
-    const result = await invoke<{ entry: Entry; revision: string; content?: string }>("workspace/create", {
-      workspaceId: currentWorkspace.workspaceId, path, kind: createKind, content,
-      draftId: tab?.wordImport ? draftId(tab) : undefined
-    });
+    const result = createKind === "directory"
+      ? await invoke<{ entry: Entry; revision: string; content?: string }>("workspace/create", {
+        workspaceId: currentWorkspace.workspaceId, path, kind: "directory", content: ""
+      })
+      : await createWorkspaceTextFile(
+        currentWorkspace,
+        path,
+        content,
+        tab?.wordImport ? draftId(tab) : undefined
+      );
     if (workspace !== currentWorkspace) return;
     hideCreateModal();
     if (tab && tabs.includes(tab)) {
@@ -2320,6 +2412,7 @@ async function submitCreate() {
       tab.wordImport = undefined;
       tab.untitled = false;
       tab.fromDrop = false;
+      tab.sourcePath = undefined;
       if (tab.languageAuto) tab.languageId = detectLanguage(tab.name, tab.content);
       recentTabs = recentTabs.map((item) => item === oldPath ? tab.path : item);
       if (activePath === oldPath) activePath = tab.path;

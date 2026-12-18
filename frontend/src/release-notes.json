@@ -1,6 +1,22 @@
 {
   "releases": [
     {
+      "version": "0.10.6",
+      "date": "2026-12-18",
+      "zh": [
+        "修复数百万字的大文件拖入后按 ⌘S 提示「Plugin bridge request is too large」：写回原文件现在会自动拆成分块请求，再在本地 sidecar 合并并原子替换。",
+        "拖入文件保存到项目或另存为时，大内容也改为先创建文件、再分块写入，避免 workspace/create 单条请求超过插件桥接限制。",
+        "超过临时草稿容量的大文件不再发送完整 draft/save 快照，避免左下角误报「临时随笔保存失败」；状态栏会明确显示已跳过临时快照。",
+        "拖入文件写回改为临时文件落盘后原子重命名，保存中断时更不容易留下写坏的原文件。"
+      ],
+      "en": [
+        "Fixed \"Plugin bridge request is too large\" when pressing ⌘S on a dropped file with millions of characters: writing back to the original path is now split into chunk requests and atomically committed by the local sidecar.",
+        "When a dropped large file is saved into a project or via Save As, the app now creates the file first and writes the content in chunks, so a single workspace/create request can no longer exceed the bridge limit.",
+        "Large files beyond the temporary draft limit no longer send a full draft/save snapshot, preventing the misleading \"Temporary note save failed\" message; the status bar clearly shows that the temporary snapshot was skipped.",
+        "Dropped-file writes now use a temporary file followed by an atomic rename, reducing the chance of leaving a corrupted original if saving is interrupted."
+      ]
+    },
+    {
       "version": "0.10.5",
       "date": "2026-12-16",
       "zh": [

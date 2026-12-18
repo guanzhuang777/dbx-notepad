@@ -150,6 +150,66 @@ func TestSaveDetectsExternalChanges(t *testing.T) {
 	}
 }
 
+func TestDroppedFileChunkedSave(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "large-dropped.txt")
+	original := "before chunked save"
+	if err := os.WriteFile(file, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.ToSlash(file)
+	dropAllowlist.Lock()
+	oldPaths := dropAllowlist.paths
+	dropAllowlist.paths = map[string]dropStamp{
+		key: {size: info.Size(), modTime: info.ModTime().UnixNano()},
+	}
+	dropAllowlist.Unlock()
+	t.Cleanup(func() {
+		dropAllowlist.Lock()
+		dropAllowlist.paths = oldPaths
+		dropAllowlist.Unlock()
+	})
+
+	p := &plugin{}
+	start, pluginErr := p.fileSaveStart(requestJSON(t, map[string]string{"path": file}))
+	if pluginErr != nil {
+		t.Fatalf("start chunked file save: %s", pluginErr.Message)
+	}
+	saveID := start.(map[string]string)["saveId"]
+	content := strings.Repeat("这是超大拖入文件的分块保存内容。", 12000)
+	runes := []rune(content)
+	for offset := 0; offset < len(runes); offset += 4096 {
+		end := offset + 4096
+		if end > len(runes) {
+			end = len(runes)
+		}
+		_, pluginErr = p.fileSaveChunk(requestJSON(t, map[string]string{
+			"saveId":  saveID,
+			"content": string(runes[offset:end]),
+		}))
+		if pluginErr != nil {
+			t.Fatalf("save chunk %d: %s", offset, pluginErr.Message)
+		}
+	}
+	committed, pluginErr := p.fileSaveCommit(requestJSON(t, map[string]string{"saveId": saveID}))
+	if pluginErr != nil {
+		t.Fatalf("commit chunked file save: %s", pluginErr.Message)
+	}
+	saved, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved) != content {
+		t.Fatalf("chunked content mismatch: got %d bytes, want %d bytes", len(saved), len(content))
+	}
+	if committed.(map[string]any)["revision"] != revision(saved) {
+		t.Fatal("commit returned an unexpected revision")
+	}
+}
+
 func TestReadRejectsBinaryAndOversizedFiles(t *testing.T) {
 	root := t.TempDir()
 	p, id := testWorkspace(t, root)
